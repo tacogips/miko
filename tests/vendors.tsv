@@ -1,0 +1,14 @@
+claude-code	claude		true	true	false	true	false	example
+codex	codex		true	true	false	true	false	example
+cursor	cursor-agent		true	false	false	false	false	example
+cursor-acp	agent		true	false	false	false	false	example
+kiro-acp	kiro-cli		true	false	false	true	false	example
+opencode-acp	opencode		true	false	false	false	false	example
+muse-acp	muse		true	false	false	true	false	example
+pi-rpc	pi		true	false	false	false	false	example
+antigravity	agy		true	false	false	true	false	gemini/example,example
+cursor-api		CURSOR_API_KEY	false	false	true	false	false	example
+openai		OPENAI_API_KEY	false	false	true	false	true	example
+anthropic		ANTHROPIC_API_KEY	false	false	true	false	false	example
+gemini		GEMINI_API_KEY	false	false	true	true	true	example
+openrouter		OPENROUTER_API_KEY	false	false	true	false	true	example
