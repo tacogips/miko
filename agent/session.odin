@@ -49,7 +49,6 @@ Turn :: struct {
 	machine:        Machine,
 	handle:         rawptr,
 	cancelled, oom: bool,
-	flushing:       bool, // completion or abandonment: poll before every emission
 	guards:         [Chan]Guard,
 	answer, out:    Buf,
 	queue:          [dynamic]Slot,
@@ -128,9 +127,9 @@ host_emit :: proc(t: ^Turn, kind: Event_Kind, text: string, usage: Usage) -> boo
 	if t.cancelled || t.oom {
 		return false
 	}
-	// While completing or abandoning, a cancellation that arrived since the last
-	// poll still stops every later emission.
-	if t.flushing && turn_poll(t) {
+	// Poll before every emission: once the token has tripped, nothing more reaches
+	// the sink, including queued events released together by one driver event.
+	if turn_poll(t) {
 		return false
 	}
 	if t.host.emit == nil {
@@ -365,7 +364,6 @@ turn_sink :: proc(t: ^Turn) -> Event_Sink {
 // Success path: emit protected residual text and any queued events.
 @(private = "file")
 turn_flush :: proc(t: ^Turn) -> bool {
-	t.flushing = true
 	for c in Chan {
 		g := &t.guards[c]
 		n := g.pending.n
@@ -386,7 +384,6 @@ turn_flush :: proc(t: ^Turn) -> bool {
 // events still reach the host, in order, unless cancellation was requested.
 @(private = "file")
 turn_abandon :: proc(t: ^Turn) {
-	t.flushing = true
 	for c in Chan {
 		guard_discard(&t.guards[c])
 	}

@@ -41,6 +41,7 @@ check :: proc(split: int, flip: bool, separator: a.Event_Kind, exposed: ^int) ->
 
 main :: proc() {
 	check_order()
+	check_late_cancel()
 	bad, exposed := 0, 0
 	for i in 1..<len("fixture-only") {
 		for k in ([]a.Event_Kind{.Warning, .Usage}) {
@@ -74,4 +75,26 @@ check_order :: proc() {
 	defer a.free_outcome(&out, context.allocator)
 	assert(out.err.kind == .None && out.result.result_text == "s12")
 	assert(strings.to_string(c.answer) == "s12" && strings.to_string(c.reasoning) == "so")
+}
+
+// An external cancellation may arrive inside the first callback of a burst.
+// Even a callback returning true cannot authorize delivery after that signal.
+check_late_cancel :: proc() {
+	cfg := a.default_config(.ClaudeCode)
+	cfg.extra_env = []a.Env_Entry{{"TEST_VALUE", "sample-token"}}
+	s := a.Script{steps=[]a.Script_Step{
+		{kind=.Emit, event={kind=.TextDelta,text="s"}},
+		{kind=.Emit, event={kind=.Warning,text="warning"}},
+		{kind=.Emit, event={kind=.TextDelta,text="1"}},
+		{kind=.Finish, result={result_text="unreachable"}},
+	}}
+	count := 0
+	sink := a.Event_Sink{ctx=&count, emit=proc(ctx: rawptr, _: a.Event) -> bool {
+		(cast(^int)ctx)^ += 1
+		return true
+	}}
+	cancel := a.Cancel{ctx=&count, requested=proc(ctx: rawptr) -> bool {return (cast(^int)ctx)^ > 0}}
+	out := a.run_turn(a.scripted_driver(&s), cfg, {prompt="test"}, sink, cancel, context.allocator)
+	defer a.free_outcome(&out, context.allocator)
+	assert(count == 1 && s.closes == 1 && out.err.kind == .Cancelled && out.result.result_text == "")
 }
