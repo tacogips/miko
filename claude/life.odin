@@ -150,6 +150,10 @@ life_may_emit :: proc(l: ^Life) -> bool {
 // life_step applies one operation and reports whether it was enabled. A
 // disabled operation leaves the state untouched.
 life_step :: proc(l: ^Life, op: Life_Op) -> bool {
+	// Closed is absorbing: only Init (a fresh model instance) leaves it.
+	if l.phase == .Closed && op != .Init {
+		return false
+	}
 	switch op {
 	case .Init:
 		l^ = Life{}
@@ -291,6 +295,7 @@ life_step :: proc(l: ^Life, op: Life_Op) -> bool {
 		return true
 
 	case .Retry:
+		if l.phase == .Closed || l.closes != 0 { return false }
 		if !l.done || !l.retryable || l.retries >= LIFE_MAX_RETRIES || l.cancelled { return false }
 		unsafe := l.written || l.visible || l.cancelled || l.known
 		spawns, reaps, closes, retries := l.spawns, l.reaps, l.closes, l.retries
@@ -304,6 +309,7 @@ life_step :: proc(l: ^Life, op: Life_Op) -> bool {
 		if l.closes != 0 || life_live(l) != 0 { return false }
 		if !(l.done || (l.phase == .Ready && l.spawns == 0)) { return false }
 		l.closes = 1
+		l.retryable = false
 		l.phase = .Closed
 		return true
 	}
@@ -322,6 +328,8 @@ life_safe :: proc(l: ^Life) -> bool {
 		}
 	}
 	if l.retryable && (l.written || l.visible || l.cancelled || l.known) { return false }
-	if l.phase == .Closed && (life_live(l) != 0 || l.stdin_open || l.out_open) { return false }
+	if l.phase == .Closed && (life_live(l) != 0 || l.stdin_open || l.out_open || l.retryable) { return false }
+	// Exactly one close, and it is what puts the session in Closed.
+	if (l.closes == 1) != (l.phase == .Closed) { return false }
 	return true
 }

@@ -9,7 +9,7 @@
 //
 // Checks (repository root):
 //   mise exec -- quint typecheck claude/driver.qnt
-//   mise exec -- quint test claude/driver.qnt
+//   mise exec -- quint test claude/driver.qnt --match '_run$'
 //   mise exec -- quint run claude/driver.qnt --invariant=safe
 //   mise exec -- quint run claude/driver.qnt --invariant=progress
 module driver {
@@ -84,7 +84,7 @@ module driver {
     and { live(x) == 1, x.exited, not(x.stdin_open), not(x.out_open), x.group_killed }
   pure def g_finish(x: State): bool = and { x.phase == "Reaped", not(x.done) }
   pure def g_retry(x: State): bool =
-    and { x.done, x.retryable, x.retries < MAX_RETRIES, not(x.cancelled) }
+    and { x.phase != "Closed", x.closes == 0, x.done, x.retryable, x.retries < MAX_RETRIES, not(x.cancelled) }
   pure def g_close(x: State): bool =
     and {
       x.closes == 0, live(x) == 0,
@@ -133,7 +133,7 @@ module driver {
   pure def e_retry(x: State): State =
     { ...init_state, spawns: x.spawns, reaps: x.reaps, closes: x.closes, retries: x.retries + 1,
       bad_retry: or { x.bad_retry, x.written, x.visible, x.cancelled, x.known } }
-  pure def e_close(x: State): State = { ...x, closes: 1, phase: "Closed" }
+  pure def e_close(x: State): State = { ...x, closes: 1, retryable: false, phase: "Closed" }
 
   // ---- actions --------------------------------------------------------------
   action init = all { op' = "init", s' = init_state }
@@ -161,18 +161,35 @@ module driver {
   action do_retry = all { g_retry(s), s' = e_retry(s), op' = "retry" }
   action do_close = all { g_close(s), s' = e_close(s), op' = "close" }
 
-  action step = any {
-    do_spawn, do_setup_fail, do_spawn_fail, do_write, do_submit_done, do_emit,
-    do_result, do_provider_fail, do_deny, do_cancel, do_deadline, do_fault,
-    do_term, do_kill, do_overrun, do_exit_ok, do_exit_bad, do_close_pipes,
-    do_reap, do_finish, do_retry, do_close
+  // Closed is absorbing: no operation is enabled once the session is closed
+  // (claude/life.odin rejects every operation but Init in Closed).
+  action step = all {
+    s.phase != "Closed",
+    any {
+      do_spawn, do_setup_fail, do_spawn_fail, do_write, do_submit_done, do_emit,
+      do_result, do_provider_fail, do_deny, do_cancel, do_deadline, do_fault,
+      do_term, do_kill, do_overrun, do_exit_ok, do_exit_bad, do_close_pipes,
+      do_reap, do_finish, do_retry, do_close
+    }
   }
 
   // ---- properties -----------------------------------------------------------
+  pure def any_enabled(x: State): bool = or {
+    g_spawn(x), g_setup_fail(x), g_spawn_fail(x), g_write(x), g_submit_done(x),
+    g_emit(x), g_result(x), g_provider_fail(x), g_deny(x), g_cancel(x), g_stop(x),
+    g_term(x), g_kill(x), g_overrun(x), g_exit(x), g_close_pipes(x), g_reap(x),
+    g_finish(x), g_retry(x), g_close(x)
+  }
+
+  // Closed is absorbing: judged on the raw guards, independent of the
+  // `phase != "Closed"` wrapper in `step`, so no guard may re-enable itself.
+  val closed_absorbing: bool = or { s.phase != "Closed", not(any_enabled(s)) }
+
   // At most one live child, reaps <= spawns, no grant, no emission after the
   // stop, no unsafe retry, success only with a validated result, a complete
   // request and a clean exit, no terminal ownership, one close.
   val safe: bool = and {
+    closed_absorbing,
     live(s) <= 1, live(s) >= 0, s.reaps <= s.spawns,
     not(s.granted), not(s.bad_retry), s.closes <= 1,
     or { not(s.sealed), s.visible == s.vis_at_seal },
@@ -184,14 +201,9 @@ module driver {
       }
     },
     or { not(s.retryable), and { not(s.written), not(s.visible), not(s.cancelled), not(s.known) } },
-    or { s.phase != "Closed", and { live(s) == 0, not(s.stdin_open), not(s.out_open) } }
-  }
-
-  pure def any_enabled(x: State): bool = or {
-    g_spawn(x), g_setup_fail(x), g_spawn_fail(x), g_write(x), g_submit_done(x),
-    g_emit(x), g_result(x), g_provider_fail(x), g_deny(x), g_cancel(x), g_stop(x),
-    g_term(x), g_kill(x), g_overrun(x), g_exit(x), g_close_pipes(x), g_reap(x),
-    g_finish(x), g_retry(x), g_close(x)
+    or { s.phase != "Closed", and { live(s) == 0, not(s.stdin_open), not(s.out_open), not(s.retryable) } },
+    // One close, and it is exactly what puts the session in Closed.
+    (s.closes == 1) == (s.phase == "Closed")
   }
 
   // Deadlock freedom: every reachable state is Closed or can still move.
@@ -202,6 +214,13 @@ module driver {
     .then(do_spawn).then(do_write).then(do_submit_done).then(do_emit).then(do_result)
     .then(do_exit_ok).then(do_close_pipes).then(do_kill).then(do_reap).then(do_finish).then(do_close)
     .expect(and { s.success, s.phase == "Closed", s.reaps == 1, s.closes == 1, safe })
+
+  // Minimized regression (review finding 1): a transient setup failure that is
+  // closed must not be retryable, and nothing is enabled afterwards.
+  run closed_not_retryable_run = init
+    .then(do_setup_fail).then(do_finish).then(do_close)
+    .expect(and { s.phase == "Closed", s.closes == 1, not(s.retryable), not(g_retry(s)),
+                  not(any_enabled(s)), safe })
 
   run spawn_failure_run = init
     .then(do_spawn_fail).then(do_finish).then(do_close)

@@ -365,10 +365,25 @@ integration_claude_resolves_in_path_order_and_only_through_absolute_components :
 		_, e := resolve_claude(bad, a)
 		testing.expectf(t, e.kind == .InvalidParams, "%q: %v", bad, e.kind)
 	}
-	// An earlier valid hit wins before a later bad component is even examined.
-	exe, err = resolve_claude(strings.concatenate({first, ":relative"}, context.temp_allocator), a)
+	// Every component is validated before any is searched: a later bad
+	// component rejects the PATH even behind a usable earlier hit.
+	_, err = resolve_claude(strings.concatenate({first, ":relative"}, context.temp_allocator), a)
+	testing.expect_value(t, err.kind, agent.Error_Kind.InvalidParams)
+
+	// A directory named claude, or a non-executable file, is not a match.
+	dir_claude := strings.concatenate({base, "/dirhit"}, context.temp_allocator)
+	itg_dir(dir_claude)
+	itg_dir(strings.concatenate({dir_claude, "/claude"}, context.temp_allocator))
+	exe, err = resolve_claude(strings.concatenate({dir_claude, ":", second}, context.temp_allocator), a)
 	testing.expect_value(t, err.kind, agent.Error_Kind.None)
-	testing.expect_value(t, string(exe), want_first)
+	testing.expect_value(t, string(exe), want_second)
+	_, err = resolve_claude(dir_claude, a)
+	testing.expect_value(t, err.kind, agent.Error_Kind.Process)
+
+	// A component too long for the storage budget is refused before any copy.
+	long := strings.repeat("/a", ARG_ENV_BYTES_LIMIT, context.temp_allocator)
+	_, err = resolve_claude(long, a)
+	testing.expect_value(t, err.kind, agent.Error_Kind.InvalidParams)
 }
 
 // --- chunking equivalence at process level -----------------------------------------------

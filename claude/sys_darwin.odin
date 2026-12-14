@@ -56,6 +56,27 @@ POSIX_SPAWN_CLOEXEC_DEFAULT :: 0x4000
 
 CLOCK_MONOTONIC_RAW :: 4
 
+S_IFMT :: 0o170000
+S_IFDIR :: 0o040000
+S_IFREG :: 0o100000
+
+// Darwin struct stat is 144 bytes with st_mode (u16) at offset 4; only the
+// mode is read. The tail is opaque padding of the exact remaining size.
+Stat_Buf :: struct #align(8) {
+	dev:  i32,
+	mode: u16,
+	rest: [138]u8,
+}
+
+// file_type returns the S_IFMT bits of path, following symlinks.
+file_type :: proc(path: cstring) -> (kind: u16, ok: bool) {
+	st: Stat_Buf
+	if c_stat(path, &st) != 0 {
+		return 0, false
+	}
+	return st.mode & S_IFMT, true
+}
+
 Pollfd :: struct {
 	fd:      c.int,
 	events:  c.short,
@@ -99,6 +120,8 @@ foreign libc {
 	c_clock_nsec :: proc(clock_id: c.int) -> u64 ---
 	@(link_name = "access")
 	c_access :: proc(path: cstring, mode: c.int) -> c.int ---
+	@(link_name = "stat")
+	c_stat :: proc(path: cstring, buf: ^Stat_Buf) -> c.int ---
 	@(link_name = "mkdir")
 	c_mkdir :: proc(path: cstring, mode: u16) -> c.int ---
 

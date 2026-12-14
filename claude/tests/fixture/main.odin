@@ -280,6 +280,18 @@ main :: proc() {
 			exit(0)
 		}
 		normal_flow()
+	case "holder_tail":
+		// A descendant keeps stdout open while the leader ends mid-line right
+		// after a valid result: there is never an EOF to expose the tail.
+		pid := fork()
+		if pid == 0 {
+			for _ in 0 ..< 300 {
+				usleep(100_000)
+			}
+			exit(0)
+		}
+		normal_flow()
+		write_all(1, `{"type":"result"`)
 	case "dup_result":
 		normal_flow()
 		line(F_RESULT)

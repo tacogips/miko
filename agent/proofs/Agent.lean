@@ -187,6 +187,66 @@ theorem wait_budget (a i m : Nat) : (clampAttempts a - 1) * clampMaximum i m ≤
   have h3 := Nat.mul_le_mul h1 h2
   exact Nat.le_trans h3 (by decide)
 
+/-! ### Stream ordering counters
+
+Model of agent/redact.odin `Guard` and agent/session.odin `Slot`. Per channel a
+guard has `base` (raw bytes that have left the pending tail: released, replaced,
+flushed or discarded) and `fed` (raw bytes ever appended); pending = fed - base.
+A queued entry records `mark` = `fed` of every channel when it arrived and is
+deliverable once `mark ≤ base` on every channel. Everything below is arithmetic over
+these counters. That a cut never separates a secret, and the byte-exact output, are
+covered by the tests in agent/stream_order_test.odin, not by these theorems.
+-/
+
+/-- Appending bytes keeps `base ≤ fed` (guard_feed). -/
+theorem guard_feed_inv (base fed n : Nat) (h : base ≤ fed) : base ≤ fed + n := by omega
+
+/-- Releasing at most the pending bytes keeps `base ≤ fed` (guard_commit). -/
+theorem guard_commit_inv (base fed k : Nat) (h : base ≤ fed) (hk : k ≤ fed - base) :
+    base + k ≤ fed := by omega
+
+/-- Releasing everything pending leaves nothing pending (guard_discard, flush). -/
+theorem guard_discard_empty (base fed : Nat) (h : base ≤ fed) :
+    base + (fed - base) = fed ∧ fed - (base + (fed - base)) = 0 := by
+  omega
+
+/-- `base` never decreases, so a deliverable entry stays deliverable. -/
+theorem ready_stable (base base' mark : Nat) (ready : mark ≤ base) (mono : base ≤ base') :
+    mark ≤ base' := by omega
+
+/-- An entry arriving while nothing is held is deliverable at once; one arriving
+behind a held tail is not. This is the empty-queue fast path of the session. -/
+theorem arrival_ready_iff_nothing_held (base fed : Nat) (h : base ≤ fed) :
+    fed ≤ base ↔ base = fed := by omega
+
+/-- Marks only grow: a later arrival never has a smaller mark than an earlier one. -/
+theorem marks_monotone (mark fed fed' : Nat) (recorded : mark ≤ fed) (grows : fed ≤ fed') :
+    mark ≤ fed' := by omega
+
+/-- Flushing or discarding every channel makes every queued entry deliverable. -/
+theorem flush_readies_all (base fed mark : Nat) (h : base ≤ fed) (recorded : mark ≤ fed) :
+    mark ≤ base + (fed - base) := by
+  rw [(guard_discard_empty base fed h).1]
+  exact recorded
+
+/-- A byte at raw index `x` arrived before an entry exactly when `x < mark`; a
+fragment is therefore placed before the first entry with `x < mark`. -/
+theorem byte_before_entry (x mark fed : Nat) (recorded : mark ≤ fed) (fedByte : x < mark) :
+    x < fed := by omega
+
+/-- Splitting a released range [pos, h) at an interior cut `e` partitions it exactly. -/
+theorem split_partitions (pos e h : Nat) (h1 : pos ≤ e) (h2 : e ≤ h) :
+    (e - pos) + (h - e) = h - pos := by omega
+
+/-- Every split strictly shrinks what remains, so the release loop terminates. -/
+theorem split_progress (pos e h : Nat) (hp : pos < h) (h1 : pos < e) (h2 : e ≤ h) :
+    h - e < h - pos := by omega
+
+/-- A cut at a mark inside the range or beyond it makes progress: the next cut is
+min(h, mark) and the straddle extension only moves it right, never past h. -/
+theorem cut_progress (pos mark h e : Nat) (hp : pos < h) (hm : pos < mark)
+    (extended : min h mark ≤ e) (bound : e ≤ h) : pos < e ∧ e ≤ h := by omega
+
 /-! ### Boundary vectors shared with agent/retry_test.odin -/
 
 example : clamp ⟨0, 0, 0⟩ = ⟨1, 0, 0⟩ := by decide
@@ -218,3 +278,5 @@ end Agent
 #print axioms Agent.clamp_idempotent
 #print axioms Agent.delay_le_maximum
 #print axioms Agent.wait_budget
+#print axioms Agent.split_partitions
+#print axioms Agent.cut_progress

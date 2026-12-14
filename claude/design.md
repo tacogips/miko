@@ -209,6 +209,43 @@ initial states, seed and complete trace path. Shrink and replay failures
 before and after correction. Only a minimized regression belongs in
 `claude/tests`. Generated traces, executables and logs stay under `.raven`.
 
+### Round 2 contract (supersedes anything above that disagrees)
+
+No backwards compatibility is owed to any earlier Odin port.
+
+1. Closed is absorbing. Once Close succeeds no operation but Init is enabled:
+   no retry, cancel, spawn or finish. Close clears retryable. `safe` requires
+   `closes == 1` exactly when the phase is Closed, and `closed_absorbing`
+   (no raw guard enabled in Closed) holds independently of the step wrapper.
+2. Open preflights from lengths alone before any OS copy is allocated:
+   working_dir below PATH_MAX (1024), instructions below the frame limit,
+   environment storage (entries, NUL, pointers, terminator) and the argument
+   vector budgeted with the longest permitted model (128 bytes) so a later
+   per-turn model override cannot overflow it, total at most 128 KiB.
+   Resolving `claude` validates every PATH component first (empty, relative or
+   oversized components reject the whole PATH, even behind an earlier hit),
+   then accepts only regular, executable files. working_dir must be a
+   directory. Each OS string is one exact allocation.
+3. Stdout ending inside a line is a .Protocol failure (P_UNTERMINATED) whether
+   or not EOF arrives: a descendant holding the pipe open does not hide it.
+   The post-exit drain retries EINTR, and a pipe still producing after the
+   bounded drain is P_OUTPUT_AFTER_EXIT. Exit status is polled before the
+   deadline and grace budgets are judged.
+4. Cancellation is polled before and after every sink callback, between lines
+   of one chunk and between drain reads. A set token latches .Cancelled via
+   the lifecycle Cancel operation, including after the final snapshot, so the
+   lifecycle and the returned error never disagree.
+5. Prompt, instructions, decoded strings, frame, delta and snapshot storage
+   are wiped before release: the request is sized exactly and written once,
+   growing buffers wipe the superseded copy, decoded strings live in a wiping
+   arena, the result text is returned without a second copy and wiped on
+   failure, and close wipes the instructions.
+6. Every recognized field is strict: absent or null is "not present", any
+   other kind than the documented one is .Protocol (P_BAD_FIELD, or P_USAGE
+   for usage, details, modelUsage, contextWindow and cost). Invalid cost or
+   window values fail instead of being omitted. Allocation failure while
+   joining assistant text is .OutOfMemory.
+
 ## Offline acceptance matrix
 
 Use an absolute, directly launched deterministic local Odin fixture under
@@ -238,8 +275,9 @@ mise exec -- odin build claude/tests/fixture -out:.raven/claude-fixture
 mise exec -- odin test claude -out:.raven/claude-tests
 mise exec -- lean claude/proofs/Claude.lean
 mise exec -- .raven/raven-quint check claude/driver.qnt
-mise exec -- quint test claude/driver.qnt
+mise exec -- quint test claude/driver.qnt --match '_run$' --backend typescript --seed=12345
 mise exec -- quint run claude/driver.qnt --invariant=safe
+mise exec -- quint run claude/driver.qnt --invariant=progress
 mise exec -- odin build claude/replay -out:.raven/claude-replay
 ```
 

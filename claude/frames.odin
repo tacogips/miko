@@ -28,6 +28,7 @@ P_UNTERMINATED :: 12
 P_USAGE :: 13
 P_JSON_LIMIT :: 14
 P_ANSWER_LIMIT :: 15
+P_OUTPUT_AFTER_EXIT :: 16
 
 Answer_Src :: enum u8 {
 	None,
@@ -66,7 +67,7 @@ Run :: struct {
 	// stdout framing
 	frame:        [dynamic]u8,
 	counters:     Stream_Counters,
-	arena:        mem.Dynamic_Arena,
+	arena:        Wipe_Arena, // per-frame decoded strings; wiped on every reset
 	arena_alloc:  mem.Allocator,
 
 	// interpretation
@@ -145,10 +146,28 @@ retain_string :: proc(r: ^Run, s: string) -> (out: string, ok: bool) {
 	return copy_s, true
 }
 
-// emit delivers one event through the live sink. A refused event latches
-// .Cancelled; the event still counts as visible output.
+// poll_cancel latches .Cancelled (through the lifecycle .Cancel operation)
+// the moment the token is observed set, whatever the caller was doing.
+poll_cancel :: proc(r: ^Run) -> bool {
+	if r.failed {
+		return true
+	}
+	if cancel_requested(r.cancel) {
+		latch(r, .Cancelled, 0, "cancelled", .Cancel)
+		return true
+	}
+	return false
+}
+
+// emit delivers one event through the live sink. Cancellation is observed
+// before the callback (nothing is delivered once it is set) and after it (a
+// delivered event still counts as visible, but nothing further is delivered).
+// A refused event latches .Cancelled; the event still counts as visible.
 emit :: proc(r: ^Run, ev: agent.Event) -> bool {
 	if r.failed || !life_may_emit(&r.life) {
+		return false
+	}
+	if poll_cancel(r) {
 		return false
 	}
 	life_apply(r, .Emit)
@@ -156,11 +175,11 @@ emit :: proc(r: ^Run, ev: agent.Event) -> bool {
 		latch(r, .Cancelled, 0, "event sink stopped", .Cancel)
 		return false
 	}
-	return true
+	return !poll_cancel(r)
 }
 
 deny :: proc(r: ^Run) {
-	if r.failed {
+	if poll_cancel(r) {
 		return
 	}
 	emit(r, agent.Event{kind = .PermissionDenied, text = "tool or permission request denied"})
@@ -174,6 +193,9 @@ deny :: proc(r: ^Run) {
 feed :: proc(r: ^Run, chunk: []u8) {
 	i := 0
 	for i < len(chunk) && !r.failed {
+		if poll_cancel(r) {
+			return
+		}
 		rest := chunk[i:]
 		seg := len(rest)
 		has_lf := false
@@ -195,7 +217,7 @@ feed :: proc(r: ^Run, chunk: []u8) {
 			return
 		}
 		if seg > 0 {
-			if _, err := append(&r.frame, ..rest[:seg]); err != nil {
+			if !append_wiped(&r.frame, rest[:seg]) {
 				latch(r, .OutOfMemory, 0, "", .Fault)
 				return
 			}
@@ -224,7 +246,8 @@ process_frame :: proc(r: ^Run) {
 		protocol(r, P_UTF8, "stdout line is not UTF-8")
 		return
 	}
-	free_all(r.arena_alloc)
+	// Decoded strings of this frame are wiped as soon as it has been handled.
+	defer free_all(r.arena_alloc)
 	v, fail := json_parse(line, r.arena_alloc)
 	switch fail {
 	case .None:
@@ -244,22 +267,50 @@ is_tool_type :: proc(t: string) -> bool {
 	return t == "tool_use" || t == "tool_result" || t == "server_tool_use" || t == "mcp_tool_use"
 }
 
-has_tool_block :: proc(v: Json) -> bool {
-	msg, found := json_get(v, "message")
-	if !found {
-		return false
+// opt_kind reads an optional field of one required kind: absent and null are
+// both "not present"; any other kind is malformed (ok = false).
+opt_kind :: proc(v: Json, key: string, k: Json_Kind) -> (item: Json, present: bool, ok: bool) {
+	it, found := json_get(v, key)
+	if !found || it.kind == .Null {
+		return Json{}, false, true
+	}
+	if it.kind != k {
+		return Json{}, true, false
+	}
+	return it, true, true
+}
+
+// scan_tools inspects message.content. tool reports a tool block (checked
+// first, so a denial is never masked by a later malformed item); bad reports
+// a malformed message, content, item or item type.
+scan_tools :: proc(v: Json) -> (tool: bool, bad: bool) {
+	msg, present, ok := opt_kind(v, "message", .Object)
+	if !ok {
+		return false, true
+	}
+	if !present {
+		return false, false
 	}
 	content, cfound := json_get(msg, "content")
-	if !cfound || content.kind != .Array {
-		return false
+	if !cfound || content.kind == .Null || content.kind == .String {
+		return false, false
+	}
+	if content.kind != .Array {
+		return false, true
 	}
 	for item in content.items {
-		t, _, _ := json_string(item, "type")
+		if item.kind != .Object {
+			return false, true
+		}
+		t, has_t, t_ok := json_string(item, "type")
+		if !t_ok || !has_t {
+			return false, true
+		}
 		if is_tool_type(t) {
-			return true
+			return true, false
 		}
 	}
-	return false
+	return false, false
 }
 
 handle_frame :: proc(r: ^Run, v: Json) {
@@ -305,7 +356,10 @@ handle_frame :: proc(r: ^Run, v: Json) {
 	case "assistant":
 		on_assistant(r, v)
 	case "user":
-		if has_tool_block(v) {
+		tool, bad := scan_tools(v)
+		if bad {
+			protocol(r, P_BAD_FIELD, "invalid user message")
+		} else if tool {
 			deny(r)
 		}
 	case "result":
@@ -320,7 +374,11 @@ handle_frame :: proc(r: ^Run, v: Json) {
 }
 
 on_system :: proc(r: ^Run, v: Json) {
-	subtype, _, _ := json_string(v, "subtype")
+	subtype, _, sub_ok := json_string(v, "subtype")
+	if !sub_ok {
+		protocol(r, P_BAD_FIELD, "invalid system subtype")
+		return
+	}
 	if subtype != "init" {
 		return
 	}
@@ -343,12 +401,24 @@ on_stream_event :: proc(r: ^Run, v: Json) {
 		protocol(r, P_BAD_FIELD, "invalid stream event")
 		return
 	}
-	etype, _, _ := json_string(ev, "type")
+	etype, _, etype_ok := json_string(ev, "type")
+	if !etype_ok {
+		protocol(r, P_BAD_FIELD, "invalid stream event type")
+		return
+	}
 	switch etype {
 	case "content_block_start":
-		cb, cfound := json_get(ev, "content_block")
+		cb, cfound, cb_ok := opt_kind(ev, "content_block", .Object)
+		if !cb_ok {
+			protocol(r, P_BAD_FIELD, "invalid content block")
+			return
+		}
 		if cfound {
-			t, _, _ := json_string(cb, "type")
+			t, _, t_ok := json_string(cb, "type")
+			if !t_ok {
+				protocol(r, P_BAD_FIELD, "invalid content block type")
+				return
+			}
 			if is_tool_type(t) {
 				deny(r)
 			}
@@ -359,7 +429,11 @@ on_stream_event :: proc(r: ^Run, v: Json) {
 			protocol(r, P_BAD_FIELD, "invalid delta")
 			return
 		}
-		dtype, _, _ := json_string(delta, "type")
+		dtype, _, dtype_ok := json_string(delta, "type")
+		if !dtype_ok {
+			protocol(r, P_BAD_FIELD, "invalid delta type")
+			return
+		}
 		switch dtype {
 		case "text_delta":
 			text, present, ok := json_string(delta, "text")
@@ -374,7 +448,7 @@ on_stream_event :: proc(r: ^Run, v: Json) {
 				protocol(r, P_ANSWER_LIMIT, "retained output exceeds the turn limit")
 				return
 			}
-			if _, err := append(&r.text, ..transmute([]u8)text); err != nil {
+			if !append_wiped(&r.text, transmute([]u8)text) {
 				latch(r, .OutOfMemory, 0, "", .Fault)
 				return
 			}
@@ -397,28 +471,45 @@ on_stream_event :: proc(r: ^Run, v: Json) {
 }
 
 on_assistant :: proc(r: ^Run, v: Json) {
-	if has_tool_block(v) {
+	tool, bad := scan_tools(v)
+	if tool {
 		deny(r)
+		return
+	}
+	if bad {
+		protocol(r, P_BAD_FIELD, "invalid assistant message")
 		return
 	}
 	if e, has_err := json_get(v, "error"); has_err && e.kind != .Null && !(e.kind == .Bool && !e.boolean) {
 		latch(r, .Process, 0, "provider reported failure", .Provider_Fail)
 		return
 	}
-	parent, has_parent := json_get(v, "parent_tool_use_id")
-	top := !has_parent || parent.kind == .Null
-	if !top {
+	_, has_parent, parent_ok := json_string(v, "parent_tool_use_id")
+	if !parent_ok {
+		protocol(r, P_BAD_FIELD, "invalid parent tool use id")
 		return
+	}
+	if has_parent {
+		return // nested (sub-agent) output never becomes the answer
 	}
 	msg, found := json_get(v, "message")
 	if !found || msg.kind != .Object {
 		protocol(r, P_BAD_FIELD, "invalid assistant message")
 		return
 	}
-	if content, cfound := json_get(msg, "content"); cfound && content.kind == .Array {
-		joined := make([dynamic]u8, 0, 64, r.arena_alloc)
+	content, cpresent, content_ok := opt_kind(msg, "content", .Array)
+	if !content_ok {
+		protocol(r, P_BAD_FIELD, "invalid assistant content")
+		return
+	}
+	if cpresent {
+		joined, jerr := make([dynamic]u8, 0, 64, r.arena_alloc)
+		if jerr != nil {
+			latch(r, .OutOfMemory, 0, "", .Fault)
+			return
+		}
 		for item in content.items {
-			t, _, _ := json_string(item, "type")
+			t, _, _ := json_string(item, "type") // object with a string type: checked by scan_tools
 			if t != "text" {
 				continue
 			}
@@ -443,13 +534,18 @@ on_assistant :: proc(r: ^Run, v: Json) {
 				protocol(r, P_ANSWER_LIMIT, "retained output exceeds the turn limit")
 				return
 			}
-			if _, err := append(&r.snap, ..joined[:]); err != nil {
+			if !append_wiped(&r.snap, joined[:]) {
 				latch(r, .OutOfMemory, 0, "", .Fault)
 				return
 			}
 		}
 	}
-	if usage_obj, ufound := json_get(msg, "usage"); ufound && usage_obj.kind == .Object {
+	usage_obj, ufound, usage_ok := opt_kind(msg, "usage", .Object)
+	if !usage_ok {
+		protocol(r, P_USAGE, "invalid usage object")
+		return
+	}
+	if ufound {
 		fresh, has_fresh, ok1 := json_count(usage_obj, "input_tokens")
 		cc, _, ok2 := json_count(usage_obj, "cache_creation_input_tokens")
 		cr, _, ok3 := json_count(usage_obj, "cache_read_input_tokens")
@@ -475,10 +571,24 @@ on_assistant :: proc(r: ^Run, v: Json) {
 
 // context_window picks modelUsage.contextWindow by exact reported model, then
 // the selected model, then a sole entry; ambiguity omits the value.
-context_window :: proc(v: Json, init_model, selected: string) -> (w: u64, ok: bool) {
-	mu, found := json_get(v, "modelUsage")
-	if !found || mu.kind != .Object {
-		return 0, false
+// Absent modelUsage or an absent window omits the value; a modelUsage that is
+// not an object, an entry that is not an object, or a window that is not a
+// non-negative integer is malformed (bad = true).
+context_window :: proc(v: Json, init_model, selected: string) -> (w: u64, ok: bool, bad: bool) {
+	mu, found, mu_ok := opt_kind(v, "modelUsage", .Object)
+	if !mu_ok {
+		return 0, false, true
+	}
+	if !found {
+		return 0, false, false
+	}
+	for item in mu.items {
+		if item.kind != .Object {
+			return 0, false, true
+		}
+		if _, _, nok := json_count(item, "contextWindow"); !nok {
+			return 0, false, true
+		}
 	}
 	for name in ([2]string{init_model, selected}) {
 		if name == "" {
@@ -486,26 +596,26 @@ context_window :: proc(v: Json, init_model, selected: string) -> (w: u64, ok: bo
 		}
 		for key, i in mu.keys {
 			if key == name {
-				n, present, nok := json_count(mu.items[i], "contextWindow")
-				if present && nok {
-					return n, true
-				}
-				return 0, false
+				n, present, _ := json_count(mu.items[i], "contextWindow")
+				return n, present, false
 			}
 		}
 	}
 	if len(mu.keys) == 1 {
-		n, present, nok := json_count(mu.items[0], "contextWindow")
-		if present && nok {
-			return n, true
-		}
+		n, present, _ := json_count(mu.items[0], "contextWindow")
+		return n, present, false
 	}
-	return 0, false
+	return 0, false, false
 }
 
 on_result :: proc(r: ^Run, v: Json) {
 	r.result_seen = true
-	if pd, found := json_get(v, "permission_denials"); found && pd.kind == .Array && len(pd.items) > 0 {
+	pd, pd_found, pd_ok := opt_kind(v, "permission_denials", .Array)
+	if !pd_ok {
+		protocol(r, P_BAD_FIELD, "invalid permission denials")
+		return
+	}
+	if pd_found && len(pd.items) > 0 {
 		deny(r)
 		return
 	}
@@ -540,14 +650,24 @@ on_result :: proc(r: ^Run, v: Json) {
 	// Final usage.
 	usage := agent.Usage{}
 	own := false
-	if u, found := json_get(v, "usage"); found && u.kind == .Object {
+	u, u_found, u_kind_ok := opt_kind(v, "usage", .Object)
+	if !u_kind_ok {
+		protocol(r, P_USAGE, "invalid usage object")
+		return
+	}
+	if u_found {
 		fresh, has_fresh, e1 := json_count(u, "input_tokens")
 		cc, _, e2 := json_count(u, "cache_creation_input_tokens")
 		cr, has_cr, e3 := json_count(u, "cache_read_input_tokens")
 		out, has_out, e4 := json_count(u, "output_tokens")
 		total, has_total, e5 := json_count(u, "total_tokens")
 		reasoning, has_reasoning, e6 := u64(0), false, true
-		if details, dfound := json_get(u, "output_tokens_details"); dfound && details.kind == .Object {
+		details, dfound, d_ok := opt_kind(u, "output_tokens_details", .Object)
+		if !d_ok {
+			protocol(r, P_USAGE, "invalid usage details")
+			return
+		}
+		if dfound {
 			reasoning, has_reasoning, e6 = json_count(details, "reasoning_tokens")
 		}
 		if !(e1 && e2 && e3 && e4 && e5 && e6) {
@@ -580,13 +700,21 @@ on_result :: proc(r: ^Run, v: Json) {
 			usage.reasoning_output_tokens = reasoning
 		}
 	}
-	if cost, found := json_get(v, "total_cost_usd"); found {
-		if f, fok := json_float(cost); fok && f >= 0 {
-			usage.present += {.Cost_USD}
-			usage.cost_usd = f
+	if cost, found := json_get(v, "total_cost_usd"); found && cost.kind != .Null {
+		f, fok := json_float(cost)
+		if !fok || f < 0 {
+			protocol(r, P_USAGE, "invalid cost")
+			return
 		}
+		usage.present += {.Cost_USD}
+		usage.cost_usd = f
 	}
-	if w, wok := context_window(v, r.init_model, r.selected_model); wok {
+	w, wok, w_bad := context_window(v, r.init_model, r.selected_model)
+	if w_bad {
+		protocol(r, P_USAGE, "invalid model usage")
+		return
+	}
+	if wok {
 		usage.present += {.Context_Window}
 		usage.context_window = w
 	}

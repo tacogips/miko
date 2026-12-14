@@ -8,54 +8,63 @@
 
 namespace Claude
 
-/-- `accept_count`: accept `n` more units iff `n ≤ cap - used`. -/
+/-- `accept_count` exactly as in `bounds.odin`: the guard is
+`used ≤ cap ∧ n ≤ cap - used`, so a counter already over its cap rejects even
+a zero-size step. -/
 def acceptCount (used n cap : Nat) : Option Nat :=
-  if n ≤ cap - used then some (used + n) else none
+  if used ≤ cap ∧ n ≤ cap - used then some (used + n) else none
 
-theorem accept_some (used n cap : Nat) (h : n ≤ cap - used) :
+theorem accept_some (used n cap : Nat) (h : used ≤ cap ∧ n ≤ cap - used) :
     acceptCount used n cap = some (used + n) := by
   unfold acceptCount
-  rw [ite_eq_left h]
+  exact ite_eq_left h
 
-theorem accept_none (used n cap : Nat) (h : ¬ n ≤ cap - used) :
+theorem accept_none (used n cap : Nat) (h : ¬ (used ≤ cap ∧ n ≤ cap - used)) :
     acceptCount used n cap = none := by
   unfold acceptCount
-  rw [ite_eq_right h]
+  exact ite_eq_right h
 
-/-- Accepting never exceeds the cap. -/
-theorem accept_le {used n cap r : Nat} (hu : used ≤ cap)
+/-- A counter already over its cap rejects every step, including size zero. -/
+theorem accept_over_cap (used n cap : Nat) (h : cap < used) :
+    acceptCount used n cap = none :=
+  accept_none used n cap (fun hc => absurd hc.1 (by omega))
+
+/-- Accepting never exceeds the cap (no precondition on `used`). -/
+theorem accept_le {used n cap r : Nat}
     (h : acceptCount used n cap = some r) : r ≤ cap := by
-  by_cases hn : n ≤ cap - used
-  · rw [accept_some used n cap hn] at h
+  by_cases hc : used ≤ cap ∧ n ≤ cap - used
+  · rw [accept_some used n cap hc] at h
     injection h with h1
+    obtain ⟨h2, h3⟩ := hc
     omega
-  · rw [accept_none used n cap hn] at h
+  · rw [accept_none used n cap hc] at h
     cases h
 
 /-- Exactness: the accepted counter is `used + n`, within the cap, and (for a
 cap that fits in 64 bits) it cannot wrap. -/
-theorem accept_exact {used n cap r : Nat} (hu : used ≤ cap) (hc : cap < 18446744073709551616)
+theorem accept_exact {used n cap r : Nat} (hcap : cap < 18446744073709551616)
     (h : acceptCount used n cap = some r) :
     r = used + n ∧ r ≤ cap ∧ r < 18446744073709551616 := by
-  by_cases hn : n ≤ cap - used
-  · rw [accept_some used n cap hn] at h
+  by_cases hc : used ≤ cap ∧ n ≤ cap - used
+  · rw [accept_some used n cap hc] at h
     injection h with h1
+    obtain ⟨h2, h3⟩ := hc
     omega
-  · rw [accept_none used n cap hn] at h
+  · rw [accept_none used n cap hc] at h
     cases h
 
-/-- Acceptance is exactly the budget test. -/
+/-- Acceptance is exactly the guard. -/
 theorem accept_iff (used n cap : Nat) :
-    (acceptCount used n cap).isSome = true ↔ n ≤ cap - used := by
-  by_cases hn : n ≤ cap - used
-  · rw [accept_some used n cap hn]
-    simp [hn]
-  · rw [accept_none used n cap hn]
-    simp [hn]
+    (acceptCount used n cap).isSome = true ↔ (used ≤ cap ∧ n ≤ cap - used) := by
+  by_cases hc : used ≤ cap ∧ n ≤ cap - used
+  · rw [accept_some used n cap hc]
+    exact ⟨fun _ => hc, fun _ => rfl⟩
+  · rw [accept_none used n cap hc]
+    exact ⟨(fun h => by cases h), fun h => absurd h hc⟩
 
 /-- Rejection returns no new counter, so the caller's counter and buffer are
 untouched. -/
-theorem reject_preserves (used n cap : Nat) (h : ¬ n ≤ cap - used) :
+theorem reject_preserves (used n cap : Nat) (h : ¬ (used ≤ cap ∧ n ≤ cap - used)) :
     acceptCount used n cap = none := accept_none used n cap h
 
 /-- The two-counter stdout step. `lf = true` adds the delimiter to the turn
@@ -144,6 +153,7 @@ example : acceptCount 3 2 5 = some 5 := by decide
 example : acceptCount 3 3 5 = none := by decide
 example : acceptCount 0 18446744073709551615 18446744073709551615 = some 18446744073709551615 := by decide
 example : acceptCount 1 18446744073709551615 18446744073709551615 = none := by decide
+example : acceptCount 6 0 5 = none := by decide -- over-cap counter rejects a zero step
 example : remaining 10 3 = 7 := by decide
 example : remaining 10 10 = 0 := by decide
 example : remaining 10 18446744073709551615 = 0 := by decide

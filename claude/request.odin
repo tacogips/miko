@@ -26,6 +26,8 @@ FIXED_ARGS :: [?]string{
 	"--no-session-persistence",
 }
 
+MODEL_MAX_BYTES :: 128
+
 validate_input :: proc(input: agent.Turn_Input) -> agent.Agent_Error {
 	if len(input.images) != 0 || input.output_schema_json != "" || input.effort_override != .Unset {
 		return make_error(.UnsupportedCapability, 0, "unsupported turn input")
@@ -39,105 +41,163 @@ validate_input :: proc(input: agent.Turn_Input) -> agent.Agent_Error {
 	return agent.Agent_Error{}
 }
 
-@(private = "file")
-put :: proc(buf: ^[dynamic]u8, s: string) -> bool {
-	_, err := append(buf, ..transmute([]u8)s)
-	return err == nil
-}
+// --- JSON string encoding ------------------------------------------------------
+// The request is sized exactly first, then written once into storage that
+// never grows. A growing buffer would strand an unwiped copy of the prompt in
+// scratch on every reallocation.
 
-// put_json_string appends s as a quoted JSON string.
+// json_body_len is the encoded length of s between the quotes.
 @(private = "file")
-put_json_string :: proc(buf: ^[dynamic]u8, s: string) -> bool {
-	HEX := "0123456789abcdef"
-	if !put(buf, "\"") {
-		return false
-	}
+json_body_len :: proc(s: string) -> int {
+	n := 0
 	for i in 0 ..< len(s) {
 		ch := s[i]
-		ok := true
 		switch ch {
-		case '"':
-			ok = put(buf, "\\\"")
-		case '\\':
-			ok = put(buf, "\\\\")
-		case '\n':
-			ok = put(buf, "\\n")
-		case '\r':
-			ok = put(buf, "\\r")
-		case '\t':
-			ok = put(buf, "\\t")
-		case 8:
-			ok = put(buf, "\\b")
-		case 12:
-			ok = put(buf, "\\f")
+		case '"', '\\', '\n', '\r', '\t', 8, 12:
+			n += 2
 		case:
-			if ch < 0x20 {
-				esc := [6]u8{'\\', 'u', '0', '0', HEX[ch >> 4], HEX[ch & 15]}
-				ok = put(buf, string(esc[:]))
-			} else {
-				_, err := append(buf, ch)
-				ok = err == nil
-			}
-		}
-		if !ok {
-			return false
+			n += 6 if ch < 0x20 else 1
 		}
 	}
-	return put(buf, "\"")
+	return n
 }
 
+@(private = "file")
+Out :: struct {
+	buf: []u8,
+	n:   int,
+}
+
+@(private = "file")
+out_raw :: proc(o: ^Out, s: string) {
+	copy(o.buf[o.n:], s)
+	o.n += len(s)
+}
+
+@(private = "file")
+out_byte :: proc(o: ^Out, b: u8) {
+	o.buf[o.n] = b
+	o.n += 1
+}
+
+// out_body writes s as JSON string content (no quotes). Capacity was
+// computed by json_body_len, so no write can run past buf.
+@(private = "file")
+out_body :: proc(o: ^Out, s: string) {
+	hex := "0123456789abcdef"
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		switch ch {
+		case '"':
+			out_raw(o, "\\\"")
+		case '\\':
+			out_raw(o, "\\\\")
+		case '\n':
+			out_raw(o, "\\n")
+		case '\r':
+			out_raw(o, "\\r")
+		case '\t':
+			out_raw(o, "\\t")
+		case 8:
+			out_raw(o, "\\b")
+		case 12:
+			out_raw(o, "\\f")
+		case:
+			if ch < 0x20 {
+				out_raw(o, "\\u00")
+				out_byte(o, hex[ch >> 4])
+				out_byte(o, hex[ch & 15])
+			} else {
+				out_byte(o, ch)
+			}
+		}
+	}
+}
+
+@(private = "file")
+REQ_PREFIX :: `{"type":"user","message":{"role":"user","content":[`
+@(private = "file")
+REQ_BLOCK_OPEN :: `{"type":"text","text":"`
+@(private = "file")
+REQ_BLOCK_CLOSE :: `"}`
+@(private = "file")
+REQ_SUFFIX :: "]}}\n"
+@(private = "file")
+REQ_INSTRUCTIONS :: "Instructions:\n"
+
 // build_request encodes the single stdin record plus LF. Returned storage is
-// scratch-owned and wiped by the caller after the attempt.
+// exactly sized, scratch-owned, and wiped by the caller after the attempt.
+// Every rejection happens before any byte of prompt data is copied.
 build_request :: proc(h: ^Handle, input: agent.Turn_Input, a: mem.Allocator) -> (req: []u8, err: agent.Agent_Error) {
 	frame_cap := h.limits.max_frame_bytes
 	if u64(len(input.prompt)) + u64(len(h.system_prompt)) >= frame_cap {
 		return nil, make_error(.InvalidParams, 0, "request exceeds the frame limit")
 	}
-	buf, merr := make([dynamic]u8, 0, len(input.prompt) + len(h.system_prompt) + 256, a)
+	total := len(REQ_PREFIX) + len(REQ_BLOCK_OPEN) + json_body_len(input.prompt) +
+	         len(REQ_BLOCK_CLOSE) + len(REQ_SUFFIX)
+	if h.system_prompt != "" {
+		// A separate user-role block, then a comma.
+		total += len(REQ_BLOCK_OPEN) + json_body_len(REQ_INSTRUCTIONS) + json_body_len(h.system_prompt) +
+		         len(REQ_BLOCK_CLOSE) + 1
+	}
+	if u64(total) > frame_cap {
+		return nil, make_error(.InvalidParams, 0, "request exceeds the frame limit")
+	}
+	buf, merr := make([]u8, total, a)
 	if merr != nil {
 		return nil, make_error(.OutOfMemory, 0, "")
 	}
-	ok := put(&buf, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[")
-	if ok && h.system_prompt != "" {
-		// An allocation failure here must surface; an empty block would
-		// silently drop the caller's instructions.
-		instructions, ierr := strings.concatenate({"Instructions:\n", h.system_prompt}, a)
-		if ierr != nil {
-			return nil, make_error(.OutOfMemory, 0, "")
-		}
-		ok = put(&buf, "{\"type\":\"text\",\"text\":") &&
-		     put_json_string(&buf, instructions) &&
-		     put(&buf, "},")
+	o := Out{buf = buf}
+	out_raw(&o, REQ_PREFIX)
+	if h.system_prompt != "" {
+		out_raw(&o, REQ_BLOCK_OPEN)
+		out_body(&o, REQ_INSTRUCTIONS)
+		out_body(&o, h.system_prompt)
+		out_raw(&o, REQ_BLOCK_CLOSE)
+		out_byte(&o, ',')
 	}
-	ok = ok && put(&buf, "{\"type\":\"text\",\"text\":") && put_json_string(&buf, input.prompt) && put(&buf, "}]}}\n")
-	if !ok {
-		return nil, make_error(.OutOfMemory, 0, "")
+	out_raw(&o, REQ_BLOCK_OPEN)
+	out_body(&o, input.prompt)
+	out_raw(&o, REQ_BLOCK_CLOSE)
+	out_raw(&o, REQ_SUFFIX)
+	if o.n != total {
+		// Unreachable by construction; fail closed and wipe rather than send.
+		mem.zero_explicit(raw_data(buf), len(buf))
+		return nil, make_error(.Internal, 0, "request sizing mismatch")
 	}
-	if u64(len(buf)) > frame_cap {
-		return nil, make_error(.InvalidParams, 0, "request exceeds the frame limit")
+	return buf, agent.Agent_Error{}
+}
+
+// --- argument vector -----------------------------------------------------------
+
+// argv_entries is the number of argv entries (excluding the terminator).
+argv_entries :: proc(with_model: bool) -> int {
+	return 1 + len(FIXED_ARGS) + (2 if with_model else 0)
+}
+
+// argv_storage_bytes is the storage of the argument vector: each string with
+// its NUL and pointer, plus the terminating pointer. model_len 0 omits the
+// --model pair. It is the single formula behind both the open-time preflight
+// and build_argv.
+argv_storage_bytes :: proc(exe_len, model_len: int) -> int {
+	bytes := exe_len + 1 + size_of(cstring)
+	for arg in FIXED_ARGS {
+		bytes += len(arg) + 1 + size_of(cstring)
 	}
-	return buf[:], agent.Agent_Error{}
+	if model_len > 0 {
+		bytes += len("--model") + 1 + model_len + 1 + 2 * size_of(cstring)
+	}
+	return bytes + size_of(cstring) // argv terminator
 }
 
 // build_argv assembles argv (argv[0] is the executable path). The selected
 // model is appended only when nonempty.
 build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cstring, err: agent.Agent_Error) {
-	entries := 1 + len(FIXED_ARGS)
-	if model != "" {
-		entries += 2
-	}
+	entries := argv_entries(model != "")
 	if entries + h.env_count > ARG_ENV_ENTRY_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "too many arguments")
 	}
-	bytes := len(string(h.exe)) + 1 + size_of(cstring)
-	for arg in FIXED_ARGS {
-		bytes += len(arg) + 1 + size_of(cstring)
-	}
-	if model != "" {
-		bytes += len("--model") + 1 + len(model) + 1 + 2 * size_of(cstring)
-	}
-	bytes += size_of(cstring) // argv terminator
-	if bytes + h.env_bytes > ARG_ENV_BYTES_LIMIT {
+	if argv_storage_bytes(len(string(h.exe)), len(model)) + h.env_bytes > ARG_ENV_BYTES_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "arguments exceed the size limit")
 	}
 	vec, verr := make([]cstring, entries + 1, a)

@@ -362,6 +362,22 @@ process_group_member_holding_stdout_cannot_stall_return :: proc(t: ^testing.T) {
 	testing.expectf(t, r.elapsed < 5_000, "took %d ms", r.elapsed)
 }
 
+// Review round 2, finding 3: the leader ends mid-line after a valid result
+// while a descendant holds stdout open, so no EOF ever exposes the tail.
+@(test)
+process_unterminated_tail_behind_a_held_pipe_is_a_protocol_failure :: proc(t: ^testing.T) {
+	s, ok := fixture_setup(t, "holder_tail")
+	if !ok { return }
+	opts := FAST
+	r: Result
+	defer result_destroy(&r)
+	run(&r, config_for(s), agent.Turn_Input{prompt = "hello"}, &opts)
+	testing.expect_value(t, r.out.err.kind, agent.Error_Kind.Protocol)
+	testing.expect_value(t, r.out.err.code, i64(P_UNTERMINATED))
+	testing.expect_value(t, r.out.result.result_text, "")
+	testing.expectf(t, r.elapsed < 5_000, "took %d ms", r.elapsed)
+}
+
 // Reap overrun is driven by an injected clock: the child ignores TERM and the
 // clock jumps past the grace and reap budgets, so the attempt latches
 // .CloseTimeout while still owning the child until the kernel reports it dead.

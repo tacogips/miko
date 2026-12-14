@@ -1,0 +1,24 @@
+# Minimized stream-order regressions for package agent (round 2 review findings 1-3).
+# Columns (tab separated): name, steps, cancel, expected host events, expected outcome.
+# Steps are '|' separated: T text delta, K thinking delta, S snapshot, W warning,
+# D permission denied, U usage (input tokens), F finish (result text), E process failure.
+# Cancel: '-' none, or trip:N meaning every token poll after the Nth reports cancelled.
+# Events use the same codes; '~' means none. Outcome is ok:<result text> or err:<kind>.
+# The secret is sk-abcdef123456 supplied as MY_API_KEY. Every row failed or could fail
+# against the round-1 queue (single FIFO behind a held tail with guards fed late).
+defect_a_think_leak	T:sk-abc|K:sk-abc|W:w|K:def123456|F:ok	-	T:sk-abc|K:[redacted]|W:w	ok:ok
+defect_a_text_leak	K:sk-abc|T:sk-abc|W:w|T:def123456|F:ok	-	K:sk-abc|T:[redacted]|W:w	ok:ok
+defect_a_usage_between	T:sk-abc|K:sk-abc|U:7|K:def123456|F:ok	-	T:sk-abc|K:[redacted]|U:7	ok:ok
+defect_a_snapshot_leak	S:see sk-abc|W:w|T:def123456|F:	-	S:see |T:[redacted]|W:w	ok:see [redacted]
+defect_a_denial_between	T:sk-abc|D:no|T:def123456|F:ok	-	T:[redacted]|D:no	ok:ok
+defect_b_reorder	K:s|T:s|W:w|T:1|K:o|T:2|F:	-	K:s|T:s|W:w|T:1|K:o|T:2	ok:s12
+answer_held_think_blank_final	K:sk-abc|T:hello|F:	-	K:sk-abc|T:hello	ok:hello
+answer_interleaved_truncation	T:hello |K:sk-abc|T:world|F:	-	T:hello |K:sk-abc|T:world	ok:hello world
+answer_snapshot_while_held	T:old|K:sk-abc|S:new|F:	-	T:old|K:sk-abc|S:new	ok:new
+queue_order_across_channels	T:sk-abc|W:a|U:1|K:hm|T:def123456|W:b|F:ok	-	T:[redacted]|W:a|U:1|K:hm|W:b	ok:ok
+secret_spans_usage	T:sk-abc|U:3|T:def123456|F:	-	T:[redacted]|U:3	ok:[redacted]
+snapshot_replaces_held_tail	T:a sk-ab|S:fresh|F:	-	T:a |S:fresh	ok:fresh
+failure_discards_tail_keeps_queue	T:sk-ab|W:w|E:	-	W:w	err:Process
+failure_after_safe_text	T:ends sk-ab|E:	-	T:ends 	err:Process
+late_cancel_held_tail	T:sk-ab|F:ok	trip:5	~	err:Cancelled
+late_cancel_queued_warning	K:sk-ab|W:w|F:ok	trip:7	~	err:Cancelled

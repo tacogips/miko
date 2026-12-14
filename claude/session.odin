@@ -84,9 +84,9 @@ run_attempt :: proc(h: ^Handle, req: []u8, argv: [^]cstring, model: string, atte
 	r.out_rd = -1
 	life_apply(r, .Init)
 
-	mem.dynamic_arena_init(&r.arena, scratch, scratch)
-	defer mem.dynamic_arena_destroy(&r.arena)
-	r.arena_alloc = mem.dynamic_arena_allocator(&r.arena)
+	wipe_arena_init(&r.arena, scratch)
+	defer wipe_arena_destroy(&r.arena)
+	r.arena_alloc = wipe_arena_allocator(&r.arena)
 	frame, f_err := make([dynamic]u8, 0, 4096, scratch)
 	text, t_err := make([dynamic]u8, 0, 0, scratch)
 	snap, s_err := make([dynamic]u8, 0, 0, scratch)
@@ -150,14 +150,12 @@ run_attempt :: proc(h: ^Handle, req: []u8, argv: [^]cstring, model: string, atte
 
 	pump(r)
 	cleanup_child(r)
-	return decide(r)
-}
-
-@(private = "file")
-wipe_dynamic :: proc(d: ^[dynamic]u8) {
-	if cap(d^) > 0 {
-		mem.zero_explicit(raw_data(d^), cap(d^))
+	result, err = decide(r)
+	if err.kind != .None {
+		// A failed turn returns nothing, so the retained answer text is wiped.
+		wipe_string(r.result_text)
 	}
+	return result, err
 }
 
 // mark_exited records the observed leader exit through the lifecycle.
@@ -191,25 +189,58 @@ check_exit :: proc(r: ^Run) -> (lost: bool) {
 }
 
 @(private = "file")
-read_once :: proc(r: ^Run, buf: []u8) -> (more: bool) {
-	n := c_read(r.out_rd, raw_data(buf), uint(len(buf)))
+Read_Status :: enum u8 {
+	Data, // bytes were read and fed
+	Again, // nothing buffered right now
+	Closed, // EOF; the pipe is closed
+	Failed, // a failure is latched
+}
+
+// read_once performs one read, retrying EINTR so a signal can never truncate
+// the post-exit drain.
+@(private = "file")
+read_once :: proc(r: ^Run, buf: []u8) -> Read_Status {
+	n: int
+	e: c.int
+	for {
+		n = c_read(r.out_rd, raw_data(buf), uint(len(buf)))
+		if n >= 0 {
+			break
+		}
+		e = sys_errno()
+		if e != EINTR {
+			break
+		}
+	}
 	if n > 0 {
 		feed(r, buf[:n])
-		return !r.failed
+		if r.failed {
+			return .Failed
+		}
+		return .Data
 	}
 	if n == 0 {
 		close_fd(&r.out_rd)
-		if len(r.frame) > 0 && !r.failed {
-			protocol(r, P_UNTERMINATED, "unterminated stdout tail")
+		reject_tail(r)
+		if r.failed {
+			return .Failed
 		}
-		return false
+		return .Closed
 	}
-	e := sys_errno()
-	if e == EAGAIN || e == EINTR {
-		return false
+	if e == EAGAIN {
+		return .Again
 	}
 	latch(r, .Transport, i64(e), "stdout read failed", .Fault)
-	return false
+	return .Failed
+}
+
+// reject_tail fails the attempt when stdout ended inside a line. It runs at
+// EOF and, for pipes a descendant keeps open, after the final drain.
+@(private = "file")
+reject_tail :: proc(r: ^Run) {
+	if len(r.frame) > 0 && !r.failed {
+		protocol(r, P_UNTERMINATED, "unterminated stdout tail")
+	}
 }
 
 @(private = "file")
@@ -244,6 +275,10 @@ write_once :: proc(r: ^Run) {
 }
 
 // drain_available reads whatever is already buffered after the leader exits.
+// Reaching EAGAIN with a partial line buffered means a descendant holds the
+// pipe open behind an unterminated tail: that is a protocol failure, exactly
+// as at EOF. A pipe that is still producing after the bounded drain is one
+// too, so output can never be silently left unread.
 @(private = "file")
 drain_available :: proc(r: ^Run) {
 	buf: [READ_CHUNK]u8
@@ -251,9 +286,16 @@ drain_available :: proc(r: ^Run) {
 		if r.out_rd < 0 || r.failed {
 			return
 		}
-		if !read_once(r, buf[:]) {
+		if poll_cancel(r) {
 			return
 		}
+		if read_once(r, buf[:]) != .Data {
+			reject_tail(r)
+			return
+		}
+	}
+	if !r.failed && r.out_rd >= 0 {
+		protocol(r, P_OUTPUT_AFTER_EXIT, "stdout still producing after child exit")
 	}
 }
 
@@ -272,6 +314,16 @@ pump :: proc(r: ^Run) {
 			latch(r, .Cancelled, 0, "cancelled", .Cancel)
 			return
 		}
+		// Exit status is polled before any budget is judged, so a child that
+		// already exited cleanly is never reported as a timeout.
+		if check_exit(r) {
+			latch(r, .Transport, ECHILD, "child status unavailable", .Fault)
+			return
+		}
+		if r.exited {
+			drain_available(r)
+			return
+		}
 		if now >= r.deadline_ms {
 			latch(r, .Transport, ETIMEDOUT, "attempt deadline exceeded", .Deadline)
 			return
@@ -279,16 +331,8 @@ pump :: proc(r: ^Run) {
 		if r.result_seen && r.grace_end_ms == 0 {
 			r.grace_end_ms = now + h.limits.grace_ms
 		}
-		if r.result_seen && now >= r.grace_end_ms && !r.exited {
+		if r.result_seen && now >= r.grace_end_ms {
 			latch(r, .Process, ETIMEDOUT, "child did not exit after result", .Fault)
-			return
-		}
-		if check_exit(r) {
-			latch(r, .Transport, ECHILD, "child status unavailable", .Fault)
-			return
-		}
-		if r.exited {
-			drain_available(r)
 			return
 		}
 
@@ -324,7 +368,7 @@ pump :: proc(r: ^Run) {
 			continue
 		}
 		if out_slot >= 0 && fds[out_slot].revents & (POLLIN | POLLHUP | POLLERR) != 0 {
-			read_once(r, buf[:])
+			_ = read_once(r, buf[:])
 		}
 		if in_slot >= 0 && !r.failed && fds[in_slot].revents != 0 {
 			write_once(r)
@@ -452,6 +496,9 @@ decide :: proc(r: ^Run) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
 		return fail(r, .Cancelled, 0, "event sink stopped", false)
 	}
 	if cancel_requested(r.cancel) {
+		// Cancellation observed after the snapshot was delivered: the
+		// lifecycle must record it, or Finish would count the turn a success.
+		latch(r, .Cancelled, 0, "cancelled", .Cancel)
 		return fail(r, .Cancelled, 0, "cancelled", false)
 	}
 	life_apply(r, .Finish)
@@ -459,15 +506,21 @@ decide :: proc(r: ^Run) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
 		return agent.Turn_Result{}, make_error(.Internal, 0, "lifecycle rejected the result")
 	}
 
-	out_text, ok1 := clone_str(answer, r.scratch)
-	out_sid, ok2 := clone_str(r.session_id, r.scratch)
-	out_stop, ok3 := clone_str(r.stop_reason, r.scratch)
-	if !ok1 || !ok2 || !ok3 {
-		return agent.Turn_Result{}, make_error(.OutOfMemory, 0, "")
+	// The result text, session id and stop reason are already turn-scratch
+	// copies (retain_string) that outlive close; only text still living in a
+	// wiped working buffer needs a fresh copy. No second copy of the result
+	// text is left behind.
+	out_text := answer
+	if r.answer_src != .Result {
+		copy_s, ok := clone_str(answer, r.scratch)
+		if !ok {
+			return agent.Turn_Result{}, make_error(.OutOfMemory, 0, "")
+		}
+		out_text = copy_s
 	}
 	result.result_text = out_text
-	result.vendor_session_id = out_sid
-	result.stop_reason = out_stop
+	result.vendor_session_id = r.session_id
+	result.stop_reason = r.stop_reason
 	if r.have_final {
 		result.usage = r.final_usage
 	} else if r.have_last {

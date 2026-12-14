@@ -13,7 +13,7 @@ import "../agent"
 @(private = "file")
 KEEP :: `{"type":"keep_alive"}` // 21 bytes
 
-@(private = "file")
+@(private)
 feed_string :: proc(d: ^DCase, s: string) {
 	feed(d.run, transmute([]u8)s)
 }
@@ -323,13 +323,18 @@ boundary_usage_is_reported_only_for_present_fields :: proc(t: ^testing.T) {
 		testing.expect_value(t, d.col.events[0].usage.context_used, u64(0))
 	}
 	{
-		// Cost: negative and non-finite values are omitted, zero is kept.
+		// Cost: zero and positive values are kept; null is absent; a negative,
+		// non-number or non-finite value is malformed and fails the turn.
 		Cost_Case :: struct {
 			json: string,
+			bad:  bool,
 			want: bool,
 			val:  f64,
 		}
-		cost_cases := [?]Cost_Case{{"0", true, 0}, {"0.25", true, 0.25}, {"-0.5", false, 0}, {`"1"`, false, 0}}
+		cost_cases := [?]Cost_Case{
+			{"0", false, true, 0}, {"0.25", false, true, 0.25}, {"null", false, false, 0},
+			{"-0.5", true, false, 0}, {`"1"`, true, false, 0}, {"true", true, false, 0}, {"1e999", true, false, 0},
+		}
 		for tc in cost_cases {
 			d: DCase
 			dcase_init(&d, 4096, 65536)
@@ -337,11 +342,15 @@ boundary_usage_is_reported_only_for_present_fields :: proc(t: ^testing.T) {
 				`{"type":"result","subtype":"success","is_error":false,"result":"x","usage":{"output_tokens":1},"total_cost_usd":`,
 				tc.json, "}\n",
 			}, context.temp_allocator))
-			testing.expectf(t, !d.run.failed, "cost %s: run failed", tc.json)
-			u := d.run.final_usage
-			testing.expectf(t, (.Cost_USD in u.present) == tc.want, "cost %s: present=%v", tc.json, .Cost_USD in u.present)
-			if tc.want { testing.expect_value(t, u.cost_usd, tc.val) }
-			testing.expect(t, .Total not_in u.present) // never inferred
+			if tc.bad {
+				testing.expectf(t, d.run.failed && d.run.failure.kind == .Protocol && d.run.failure.code == P_USAGE, "cost %s: not rejected", tc.json)
+			} else {
+				testing.expectf(t, !d.run.failed, "cost %s: run failed", tc.json)
+				u := d.run.final_usage
+				testing.expectf(t, (.Cost_USD in u.present) == tc.want, "cost %s: present=%v", tc.json, .Cost_USD in u.present)
+				if tc.want { testing.expect_value(t, u.cost_usd, tc.val) }
+				testing.expect(t, .Total not_in u.present) // never inferred
+			}
 			dcase_destroy(&d)
 		}
 	}
@@ -360,8 +369,8 @@ boundary_context_window_selection :: proc(t: ^testing.T) {
 		{"sole entry", "", `{"zzz":{"contextWindow":7}}`, 7},
 		{"ambiguous entries are omitted", "", `{"a":{"contextWindow":1},"b":{"contextWindow":2}}`, 0},
 		{"matched entry without a window is omitted", "m1", `{"m1":{},"claude-test-1":{"contextWindow":20}}`, 0},
-		{"invalid window is omitted", "", `{"zzz":{"contextWindow":-3}}`, 0},
 		{"no entries", "", `{}`, 0},
+		{"null modelUsage is absent", "", `null`, 0},
 	}
 	for c in cases {
 		d: DCase
