@@ -31,7 +31,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["test:consumer", "verify:saturation"]
+depends = ["test:consumer", "verify:saturation", "test:agent"]
 
 [tasks."test:consumer"]
 run = '''
@@ -47,3 +47,10 @@ cmp .raven/catalog-none.tsv .raven/catalog-speed.tsv
 [tasks."verify:saturation"]
 depends = ["build:raven"]
 run = ".raven/raven lean prove agent/proofs/Saturation.lean"
+
+[tasks."test:agent"]
+run = [
+  "mkdir -p .raven",
+  "odin test agent -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-debug",
+  "odin test agent -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-speed",
+]
