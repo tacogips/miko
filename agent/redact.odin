@@ -352,12 +352,19 @@ hold_start :: proc(s: ^Secrets, data: string) -> int {
 
 // --- stream guard (one per channel) ------------------------------------------------
 
+// `fed` counts every raw byte ever appended and `base` every raw byte that has left
+// the pending tail (released, replaced, flushed or discarded), so fed - base is
+// always pending.n. The session expresses its ordering marks in these coordinates.
 Guard :: struct {
 	pending: Buf,
+	base:    int,
+	fed:     int,
 }
 
 guard_init :: proc(g: ^Guard, a: mem.Allocator) {
 	buf_init(&g.pending, a)
+	g.base = 0
+	g.fed = 0
 }
 
 guard_release :: proc(g: ^Guard) {
@@ -368,36 +375,78 @@ guard_holding :: proc(g: ^Guard) -> bool {
 	return g.pending.n > 0
 }
 
-// Appends chunk; safe scrubbed text is appended to out and the tail stays pending.
-guard_push :: proc(g: ^Guard, s: ^Secrets, chunk: string, out: ^Buf) -> bool {
+// Appends raw bytes to the pending tail without releasing anything.
+guard_feed :: proc(g: ^Guard, chunk: string) -> bool {
 	if !buf_append(&g.pending, chunk) {
 		return false
 	}
-	data := buf_string(&g.pending)
-	h := hold_start(s, data)
+	g.fed += len(chunk)
+	return true
+}
+
+// Length of the pending prefix that is safe to release.
+guard_safe_len :: proc(g: ^Guard, s: ^Secrets) -> int {
+	return hold_start(s, buf_string(&g.pending))
+}
+
+// Drops the first k pending bytes once the caller has scrubbed and delivered them.
+guard_commit :: proc(g: ^Guard, k: int) {
+	n := min(max(k, 0), g.pending.n)
+	buf_drop_front(&g.pending, n)
+	g.base += n
+}
+
+// Discards the whole pending tail (snapshot replacement, failure).
+guard_discard :: proc(g: ^Guard) {
+	g.base += g.pending.n
+	buf_clear(&g.pending)
+}
+
+// Appends chunk; safe scrubbed text is appended to out and the tail stays pending.
+guard_push :: proc(g: ^Guard, s: ^Secrets, chunk: string, out: ^Buf) -> bool {
+	if !guard_feed(g, chunk) {
+		return false
+	}
+	h := guard_safe_len(g, s)
 	if h > 0 {
-		if !scrub_into(s, data[:h], out) {
+		if !scrub_into(s, buf_string(&g.pending)[:h], out) {
 			return false
 		}
-		buf_drop_front(&g.pending, h)
+		guard_commit(g, h)
 	}
 	return true
 }
 
 // A snapshot replaces the pending tail, then protects its own suffix.
 guard_replace :: proc(g: ^Guard, s: ^Secrets, text: string, out: ^Buf) -> bool {
-	buf_clear(&g.pending)
+	guard_discard(g)
 	return guard_push(g, s, text, out)
 }
 
 guard_flush :: proc(g: ^Guard, s: ^Secrets, out: ^Buf) -> bool {
 	ok := scrub_into(s, buf_string(&g.pending), out)
-	buf_clear(&g.pending)
+	guard_discard(g)
 	return ok
 }
 
-guard_discard :: proc(g: ^Guard) {
-	buf_clear(&g.pending)
+// Smallest e >= pos such that no secret match straddles the cut at e. A cut inside
+// a covered run moves to the run's end, so a split never separates a secret.
+straddle_end :: proc(s: ^Secrets, data: string, pos: int) -> int {
+	e := pos
+	for {
+		moved := false
+		for i in 0 ..< min(e, len(data)) {
+			for v in s.values {
+				if match_at(v, data, i) && i + len(v) > e {
+					e = i + len(v)
+					moved = true
+				}
+			}
+		}
+		if !moved {
+			return e
+		}
+	}
 }
 
 // --- diagnostics ---------------------------------------------------------------------
@@ -420,7 +469,7 @@ describe_config :: proc(config: Session_Config, a: mem.Allocator) -> (text: stri
 	b: Buf
 	buf_init(&b, a)
 	defer buf_release(&b)
-	put :: proc(b: ^Buf, s: string) -> bool {return buf_append(b, s)}
+	put :: proc(target: ^Buf, s: string) -> bool {return buf_append(target, s)}
 	ok = put(&b, "Session_Config{vendor=") && put(&b, vendor_info(config.vendor).id)
 	ok = ok && put(&b, " protocol=") && put(&b, config.protocol_version)
 	ok = ok && put(&b, " model=") && put(&b, config.model)

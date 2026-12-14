@@ -5,42 +5,60 @@ package agent
 import "core:mem"
 import "core:time"
 
-Channel :: enum u8 {
-	None,
+// Stream channels. Each has its own secret guard fed in arrival order.
+@(private = "file")
+Chan :: enum u8 {
 	Text,
 	Think,
 }
 
+// Delivery queue entry. The queue is the single ordered output of a turn:
+//   Anchor   marks where a stream event arrived; it emits nothing.
+//   Fragment already-scrubbed text released from a guard; always deliverable.
+//   Event    a warning, denial or usage record, scrubbed at arrival.
+// `mark` holds, per channel, the raw bytes fed before the entry arrived. An Anchor
+// or Event is deliverable once every guard has released at least that many raw
+// bytes, so nothing overtakes text that arrived earlier and is still held.
 @(private = "file")
-Queued :: struct {
+Slot_Role :: enum u8 {
+	Anchor,
+	Fragment,
+	Event,
+}
+
+@(private = "file")
+Slot :: struct {
+	role:  Slot_Role,
 	kind:  Event_Kind,
 	text:  string, // owned by the turn allocator
 	usage: Usage,
+	mark:  [Chan]int,
 }
 
 @(private = "file")
 Turn :: struct {
-	driver:                  Driver,
-	config:                  Session_Config, // retry clamped
-	input:                   Turn_Input,
-	host:                    Event_Sink,
-	host_cancel:             Cancel,
-	a:                       mem.Allocator,
-	arena:                   mem.Dynamic_Arena,
-	scratch:                 mem.Allocator,
-	secrets:                 Secrets,
-	machine:                 Machine,
-	handle:                  rawptr,
-	cancelled, oom:          bool,
-	text_guard, think_guard: Guard,
-	answer, out:             Buf,
-	queue:                   [dynamic]Queued,
-	last_usage:              Usage,
-	have_usage:              bool,
-	primary:                 Agent_Error, // borrowed until the outcome is built
-	close_err:               Agent_Error, // borrowed until the outcome is built
-	final:                   Turn_Result, // owned by `a` until moved into the outcome
-	have_final:              bool,
+	driver:         Driver,
+	config:         Session_Config, // retry clamped
+	input:          Turn_Input,
+	host:           Event_Sink,
+	host_cancel:    Cancel,
+	a:              mem.Allocator,
+	arena:          mem.Dynamic_Arena,
+	scratch:        mem.Allocator,
+	secrets:        Secrets,
+	machine:        Machine,
+	handle:         rawptr,
+	cancelled, oom: bool,
+	flushing:       bool, // completion or abandonment: poll before every emission
+	guards:         [Chan]Guard,
+	answer, out:    Buf,
+	queue:          [dynamic]Slot,
+	last_usage:     Usage,
+	have_usage:     bool,
+	primary:        Agent_Error, // borrowed until the outcome is built
+	close_err:      Agent_Error, // borrowed until the outcome is built
+	final:          Turn_Result, // owned by `a` until moved into the outcome
+	have_final:     bool,
 }
 
 // --- helpers -----------------------------------------------------------------------
@@ -70,18 +88,6 @@ release_owned :: proc(s: string, a: mem.Allocator) {
 		wipe_string(s)
 		delete(s, a)
 	}
-}
-
-channel_of :: proc(k: Event_Kind) -> Channel {
-	switch k {
-	case .TextDelta, .ResponseSnapshot:
-		return .Text
-	case .ThinkingDelta:
-		return .Think
-	case .Warning, .Usage, .PermissionDenied:
-		return .None
-	}
-	return .None
 }
 
 // --- cancellation ------------------------------------------------------------------
@@ -122,6 +128,11 @@ host_emit :: proc(t: ^Turn, kind: Event_Kind, text: string, usage: Usage) -> boo
 	if t.cancelled || t.oom {
 		return false
 	}
+	// While completing or abandoning, a cancellation that arrived since the last
+	// poll still stops every later emission.
+	if t.flushing && turn_poll(t) {
+		return false
+	}
 	if t.host.emit == nil {
 		return true
 	}
@@ -133,109 +144,200 @@ host_emit :: proc(t: ^Turn, kind: Event_Kind, text: string, usage: Usage) -> boo
 }
 
 @(private = "file")
-turn_blocker :: proc(t: ^Turn) -> Channel {
-	if guard_holding(&t.text_guard) {
-		return .Text
-	}
-	if guard_holding(&t.think_guard) {
-		return .Think
-	}
-	return .None
-}
-
-@(private = "file")
 turn_fail_oom :: proc(t: ^Turn) -> bool {
 	t.oom = true
 	return false
 }
 
-// Applies secret protection and delivers one event now.
+// Raw bytes fed to each guard so far: the position of "now" in every channel.
 @(private = "file")
-turn_process :: proc(t: ^Turn, kind: Event_Kind, text: string, usage: Usage) -> bool {
-	switch kind {
-	case .TextDelta:
-		if !buf_append(&t.answer, text) {
-			return turn_fail_oom(t)
-		}
-		buf_clear(&t.out)
-		if !guard_push(&t.text_guard, &t.secrets, text, &t.out) {
-			return turn_fail_oom(t)
-		}
-		if t.out.n > 0 {
-			return host_emit(t, .TextDelta, buf_string(&t.out), {})
-		}
-	case .ResponseSnapshot:
-		buf_clear(&t.answer)
-		if !buf_append(&t.answer, text) {
-			return turn_fail_oom(t)
-		}
-		buf_clear(&t.out)
-		if !guard_replace(&t.text_guard, &t.secrets, text, &t.out) {
-			return turn_fail_oom(t)
-		}
-		return host_emit(t, .ResponseSnapshot, buf_string(&t.out), {})
-	case .ThinkingDelta:
-		buf_clear(&t.out)
-		if !guard_push(&t.think_guard, &t.secrets, text, &t.out) {
-			return turn_fail_oom(t)
-		}
-		if t.out.n > 0 {
-			return host_emit(t, .ThinkingDelta, buf_string(&t.out), {})
-		}
-	case .Warning, .PermissionDenied:
-		buf_clear(&t.out)
-		if !scrub_into(&t.secrets, text, &t.out) {
-			return turn_fail_oom(t)
-		}
-		return host_emit(t, kind, buf_string(&t.out), {})
-	case .Usage:
-		t.last_usage = usage
-		t.have_usage = true
-		return host_emit(t, .Usage, "", usage)
+turn_marks :: proc(t: ^Turn) -> (m: [Chan]int) {
+	for c in Chan {
+		m[c] = t.guards[c].fed
 	}
-	return true
+	return
 }
 
-// Releases queued events whose channel is no longer blocked, in arrival order.
+// True when every guard has released all bytes before `mark`.
 @(private = "file")
-turn_drain :: proc(t: ^Turn) -> bool {
-	for len(t.queue) > 0 {
-		blk := turn_blocker(t)
-		q := t.queue[0]
-		if blk != .None && channel_of(q.kind) != blk {
-			break
-		}
-		ordered_remove(&t.queue, 0)
-		ok := turn_process(t, q.kind, q.text, q.usage)
-		release_owned(q.text, t.a)
-		if !ok {
+turn_ready :: proc(t: ^Turn, mark: [Chan]int) -> bool {
+	for c in Chan {
+		if t.guards[c].base < mark[c] {
 			return false
 		}
 	}
 	return true
 }
 
-// Accepts one driver event. Events of another channel wait behind a held tail so
-// the host observes the driver's order.
+@(private = "file")
+turn_insert :: proc(t: ^Turn, at: int, s: Slot) -> bool {
+	if at >= len(t.queue) {
+		_, err := append(&t.queue, s)
+		return err == nil
+	}
+	_, err := inject_at(&t.queue, at, s)
+	return err == nil
+}
+
+// Delivers released text now when nothing is queued, otherwise queues a copy at `at`.
+@(private = "file")
+turn_put_fragment :: proc(t: ^Turn, at: int, kind: Event_Kind, text: string) -> bool {
+	if len(t.queue) == 0 {
+		return host_emit(t, kind, text, {})
+	}
+	copied, ok := dup_string(text, t.a)
+	if !ok {
+		return turn_fail_oom(t)
+	}
+	if !turn_insert(t, at, Slot{role = .Fragment, kind = kind, text = copied}) {
+		release_owned(copied, t.a)
+		return turn_fail_oom(t)
+	}
+	return true
+}
+
+// Scrubs and places the first `h` pending bytes of channel `c`, which the caller then
+// commits. Each byte lands before the first queued entry that arrived after it, so
+// delivery follows arrival order across channels. A cut never separates a secret: a
+// secret spanning an interleaved entry is replaced by one marker placed before that
+// entry. The first fragment carries `first` (and is emitted even when empty when
+// `force_first`, as a snapshot must); later fragments are deltas.
+@(private = "file")
+turn_release :: proc(t: ^Turn, c: Chan, h: int, first: Event_Kind, force_first: bool) -> bool {
+	g := &t.guards[c]
+	data := buf_string(&g.pending)[:h]
+	delta := Event_Kind.TextDelta if c == .Text else Event_Kind.ThinkingDelta
+	kind := first
+	first_due := force_first
+	pos := 0
+	for pos < h || first_due {
+		at := len(t.queue)
+		end := h
+		for s, i in t.queue {
+			if s.role != .Fragment && s.mark[c] > g.base + pos {
+				at = i
+				end = min(h, s.mark[c] - g.base)
+				break
+			}
+		}
+		if end < h {
+			end = straddle_end(&t.secrets, data, end)
+		}
+		end = max(end, pos)
+		buf_clear(&t.out)
+		if !scrub_into(&t.secrets, data[pos:end], &t.out) {
+			return turn_fail_oom(t)
+		}
+		if t.out.n > 0 || first_due {
+			if !turn_put_fragment(t, at, kind, buf_string(&t.out)) {
+				return false
+			}
+		}
+		first_due = false
+		kind = delta
+		pos = end
+	}
+	return true
+}
+
+// Delivers the deliverable prefix of the queue in order.
+@(private = "file")
+turn_pump :: proc(t: ^Turn) -> bool {
+	done := 0
+	ok := true
+	for done < len(t.queue) {
+		s := t.queue[done]
+		if s.role != .Fragment && !turn_ready(t, s.mark) {
+			break
+		}
+		done += 1
+		switch s.role {
+		case .Anchor:
+		case .Fragment:
+			ok = host_emit(t, s.kind, s.text, {})
+		case .Event:
+			ok = host_emit(t, s.kind, s.text, s.usage)
+		}
+		release_owned(s.text, t.a)
+		if !ok {
+			break
+		}
+	}
+	if done > 0 {
+		remove_range(&t.queue, 0, done)
+	}
+	return ok
+}
+
+// Queues or delivers an event that is not part of a text stream.
+@(private = "file")
+turn_accept_event :: proc(t: ^Turn, kind: Event_Kind, text: string, usage: Usage) -> bool {
+	mark := turn_marks(t)
+	if len(t.queue) == 0 && turn_ready(t, mark) {
+		return host_emit(t, kind, text, usage)
+	}
+	copied, ok := dup_string(text, t.a)
+	if !ok {
+		return turn_fail_oom(t)
+	}
+	if !turn_insert(t, len(t.queue), Slot{role = .Event, kind = kind, text = copied, usage = usage, mark = mark}) {
+		release_owned(copied, t.a)
+		return turn_fail_oom(t)
+	}
+	return true
+}
+
+// Feeds the channel guard immediately, in arrival order, so a secret split across
+// any interleaved events is still found. Only delivery waits.
+@(private = "file")
+turn_accept_stream :: proc(t: ^Turn, kind: Event_Kind, text: string) -> bool {
+	c := Chan.Think if kind == .ThinkingDelta else Chan.Text
+	g := &t.guards[c]
+	// The answer is exact on arrival, whatever is still held back for delivery.
+	if kind == .TextDelta {
+		if !buf_append(&t.answer, text) {
+			return turn_fail_oom(t)
+		}
+	} else if kind == .ResponseSnapshot {
+		buf_clear(&t.answer)
+		if !buf_append(&t.answer, text) {
+			return turn_fail_oom(t)
+		}
+		guard_discard(g) // the replaced tail is never delivered
+	}
+	mark := turn_marks(t)
+	if len(t.queue) > 0 || !turn_ready(t, mark) {
+		if !turn_insert(t, len(t.queue), Slot{role = .Anchor, mark = mark}) {
+			return turn_fail_oom(t)
+		}
+	}
+	if !guard_feed(g, text) {
+		return turn_fail_oom(t)
+	}
+	h := guard_safe_len(g, &t.secrets)
+	ok := turn_release(t, c, h, kind, kind == .ResponseSnapshot)
+	guard_commit(g, h)
+	return ok && turn_pump(t)
+}
+
+// Accepts one driver event.
 @(private = "file")
 turn_accept :: proc(t: ^Turn, kind: Event_Kind, text: string, usage: Usage) -> bool {
-	blk := turn_blocker(t)
-	if blk != .None && channel_of(kind) != blk {
-		copied, ok := dup_string(text, t.a)
-		if !ok {
+	switch kind {
+	case .TextDelta, .ResponseSnapshot, .ThinkingDelta:
+		return turn_accept_stream(t, kind, text)
+	case .Warning, .PermissionDenied:
+		buf_clear(&t.out)
+		if !scrub_into(&t.secrets, text, &t.out) {
 			return turn_fail_oom(t)
 		}
-		_, err := append(&t.queue, Queued{kind = kind, text = copied, usage = usage})
-		if err != nil {
-			release_owned(copied, t.a)
-			return turn_fail_oom(t)
-		}
-		return true
+		return turn_accept_event(t, kind, buf_string(&t.out), {})
+	case .Usage:
+		t.last_usage = usage
+		t.have_usage = true
+		return turn_accept_event(t, .Usage, "", usage)
 	}
-	if !turn_process(t, kind, text, usage) {
-		return false
-	}
-	return turn_drain(t)
+	return true
 }
 
 // The sink handed to drivers.
@@ -263,47 +365,36 @@ turn_sink :: proc(t: ^Turn) -> Event_Sink {
 // Success path: emit protected residual text and any queued events.
 @(private = "file")
 turn_flush :: proc(t: ^Turn) -> bool {
-	for guard_holding(&t.text_guard) || guard_holding(&t.think_guard) || len(t.queue) > 0 {
-		blk := turn_blocker(t)
-		if blk == .None {
-			if !turn_drain(t) {
-				return false
-			}
+	t.flushing = true
+	for c in Chan {
+		g := &t.guards[c]
+		n := g.pending.n
+		if n == 0 {
 			continue
 		}
-		g := &t.text_guard if blk == .Text else &t.think_guard
-		buf_clear(&t.out)
-		if !guard_flush(g, &t.secrets, &t.out) {
-			return turn_fail_oom(t)
-		}
-		if t.out.n > 0 {
-			kind := Event_Kind.TextDelta if blk == .Text else Event_Kind.ThinkingDelta
-			if !host_emit(t, kind, buf_string(&t.out), {}) {
-				return false
-			}
-		}
-		if !turn_drain(t) {
+		delta := Event_Kind.TextDelta if c == .Text else Event_Kind.ThinkingDelta
+		ok := turn_release(t, c, n, delta, false)
+		guard_commit(g, n)
+		if !ok {
 			return false
 		}
 	}
-	return true
+	return turn_pump(t)
 }
 
-// Failure path: unresolved tails are discarded; queued events still reach the host.
+// Failure path: unresolved tails are discarded; text already released and queued
+// events still reach the host, in order, unless cancellation was requested.
 @(private = "file")
 turn_abandon :: proc(t: ^Turn) {
-	for {
-		guard_discard(&t.text_guard)
-		guard_discard(&t.think_guard)
-		if len(t.queue) == 0 || t.cancelled || t.oom {
-			break
-		}
-		if !turn_drain(t) {
-			break
-		}
+	t.flushing = true
+	for c in Chan {
+		guard_discard(&t.guards[c])
 	}
-	for q in t.queue {
-		release_owned(q.text, t.a)
+	if !t.cancelled && !t.oom {
+		turn_pump(t)
+	}
+	for s in t.queue {
+		release_owned(s.text, t.a)
 	}
 	clear(&t.queue)
 }
@@ -352,7 +443,7 @@ validate_request :: proc(d: Driver, config: Session_Config, input: Turn_Input) -
 		return {kind = .InvalidParams, message = "turn needs a prompt or an image"}
 	}
 	for img in input.images {
-		if len(img.mime_type) == 0 || (len(img.data_base64) == 0 && len(img.local_path) == 0) {
+		if is_blank(img.mime_type) || (is_blank(img.data_base64) && is_blank(img.local_path)) {
 			return {kind = .InvalidParams, message = "image needs a MIME type and data or a path"}
 		}
 	}
@@ -364,6 +455,7 @@ validate_request :: proc(d: Driver, config: Session_Config, input: Turn_Input) -
 
 // --- waiting -----------------------------------------------------------------------
 
+@(private = "file")
 LOCAL_WAIT_SLICE_MS :: u64(10)
 
 // Cancellable sleep in short slices. True when the full delay elapsed.
@@ -414,7 +506,8 @@ turn_complete :: proc(t: ^Turn, result: Turn_Result) -> (ok: bool, err: Agent_Er
 		t.oom = true
 		return false, Agent_Error{kind = .OutOfMemory}
 	}
-	// Flush first: queued usage events are only recorded once they are processed.
+	// The answer and usage are recorded on arrival, so the flush only delivers held
+	// tails and queued events. A cancellation seen here is latched by the caller.
 	if !turn_flush(t) && t.oom {
 		free_string(text, t.a)
 		free_string(stop, t.a)
@@ -499,6 +592,9 @@ turn_drive :: proc(t: ^Turn) {
 			break attempts
 		}
 		result, perr := d.prompt(t.handle, t.input, m.attempts, turn_sink(t), turn_cancel(t), t.scratch)
+		// Poll before committing completion: a token tripped since the last event
+		// must stop the held tail and queued events from reaching the sink.
+		turn_sync_cancel(t)
 
 		report: Prompt_Report
 		if t.oom {
@@ -511,7 +607,7 @@ turn_drive :: proc(t: ^Turn) {
 				unknown_outcome = perr.unknown_outcome,
 			}
 			t.primary = perr
-		} else {
+		} else if !t.cancelled {
 			ok, cerr := turn_complete(t, result)
 			if ok {
 				report.ok = true
@@ -520,8 +616,11 @@ turn_drive :: proc(t: ^Turn) {
 				report.fatal = t.oom
 				t.primary = cerr
 			}
+			// A false sink during the flush latches cancellation for the machine.
+			if t.cancelled {
+				machine_cancel(m)
+			}
 		}
-		turn_sync_cancel(t)
 
 		switch machine_prompt_done(m, report) {
 		case .Retry:
@@ -596,12 +695,13 @@ turn_outcome :: proc(t: ^Turn) -> Outcome {
 @(private = "file")
 turn_teardown :: proc(t: ^Turn) {
 	turn_free_final(t)
-	for q in t.queue {
-		release_owned(q.text, t.a)
+	for s in t.queue {
+		release_owned(s.text, t.a)
 	}
 	delete(t.queue)
-	guard_release(&t.text_guard)
-	guard_release(&t.think_guard)
+	for c in Chan {
+		guard_release(&t.guards[c])
+	}
 	buf_release(&t.answer)
 	buf_release(&t.out)
 	secrets_release(&t.secrets)
@@ -629,11 +729,12 @@ run_turn :: proc(
 	mem.dynamic_arena_init(&t.arena, a, a)
 	t.scratch = mem.dynamic_arena_allocator(&t.arena)
 	t.machine = machine_init(config.retry)
-	guard_init(&t.text_guard, a)
-	guard_init(&t.think_guard, a)
+	for c in Chan {
+		guard_init(&t.guards[c], a)
+	}
 	buf_init(&t.answer, a)
 	buf_init(&t.out, a)
-	t.queue = make([dynamic]Queued, 0, 0, a)
+	t.queue = make([dynamic]Slot, 0, 0, a)
 
 	secrets, secrets_ok := secrets_collect(config, a)
 	if secrets_ok {

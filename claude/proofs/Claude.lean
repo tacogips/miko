@@ -1,0 +1,155 @@
+-- Arithmetic obligations for the Claude Code driver (claude/bounds.odin).
+--
+-- Scope: natural-number arithmetic for the bounded stdout reader, the checked
+-- three-term token sum and saturating time. Nothing here speaks for Odin
+-- compilation, parser behaviour, the allocator, process delivery or scheduling.
+-- No `sorry`, no admits, no added axioms. The 64-bit bound is the literal
+-- 18446744073709551616 (2^64) throughout so `omega` sees plain numerals.
+
+namespace Claude
+
+/-- `accept_count`: accept `n` more units iff `n ≤ cap - used`. -/
+def acceptCount (used n cap : Nat) : Option Nat :=
+  if n ≤ cap - used then some (used + n) else none
+
+theorem accept_some (used n cap : Nat) (h : n ≤ cap - used) :
+    acceptCount used n cap = some (used + n) := by
+  unfold acceptCount
+  rw [ite_eq_left h]
+
+theorem accept_none (used n cap : Nat) (h : ¬ n ≤ cap - used) :
+    acceptCount used n cap = none := by
+  unfold acceptCount
+  rw [ite_eq_right h]
+
+/-- Accepting never exceeds the cap. -/
+theorem accept_le {used n cap r : Nat} (hu : used ≤ cap)
+    (h : acceptCount used n cap = some r) : r ≤ cap := by
+  by_cases hn : n ≤ cap - used
+  · rw [accept_some used n cap hn] at h
+    injection h with h1
+    omega
+  · rw [accept_none used n cap hn] at h
+    cases h
+
+/-- Exactness: the accepted counter is `used + n`, within the cap, and (for a
+cap that fits in 64 bits) it cannot wrap. -/
+theorem accept_exact {used n cap r : Nat} (hu : used ≤ cap) (hc : cap < 18446744073709551616)
+    (h : acceptCount used n cap = some r) :
+    r = used + n ∧ r ≤ cap ∧ r < 18446744073709551616 := by
+  by_cases hn : n ≤ cap - used
+  · rw [accept_some used n cap hn] at h
+    injection h with h1
+    omega
+  · rw [accept_none used n cap hn] at h
+    cases h
+
+/-- Acceptance is exactly the budget test. -/
+theorem accept_iff (used n cap : Nat) :
+    (acceptCount used n cap).isSome = true ↔ n ≤ cap - used := by
+  by_cases hn : n ≤ cap - used
+  · rw [accept_some used n cap hn]
+    simp [hn]
+  · rw [accept_none used n cap hn]
+    simp [hn]
+
+/-- Rejection returns no new counter, so the caller's counter and buffer are
+untouched. -/
+theorem reject_preserves (used n cap : Nat) (h : ¬ n ≤ cap - used) :
+    acceptCount used n cap = none := accept_none used n cap h
+
+/-- The two-counter stdout step. `lf = true` adds the delimiter to the turn
+counter only and resets the frame counter. -/
+structure Counters where
+  frame : Nat
+  turn : Nat
+
+def takeOk (c : Counters) (n fcap tcap : Nat) : Bool → Prop
+  | true => n ≤ fcap - c.frame ∧ n + 1 ≤ tcap - c.turn
+  | false => n ≤ fcap - c.frame ∧ n ≤ tcap - c.turn
+
+def nextFrame (c : Counters) (n : Nat) : Bool → Nat
+  | true => 0
+  | false => c.frame + n
+
+def nextTurn (c : Counters) (n : Nat) : Bool → Nat
+  | true => c.turn + n + 1
+  | false => c.turn + n
+
+/-- An accepted step keeps both counters within their caps. -/
+theorem take_bounds (c : Counters) (n fcap tcap : Nat) (lf : Bool)
+    (hf : c.frame ≤ fcap) (ht : c.turn ≤ tcap) (h : takeOk c n fcap tcap lf) :
+    nextFrame c n lf ≤ fcap ∧ nextTurn c n lf ≤ tcap := by
+  cases lf
+  · simp only [takeOk, nextFrame, nextTurn] at h ⊢
+    omega
+  · simp only [takeOk, nextFrame, nextTurn] at h ⊢
+    omega
+
+/-- After a delimiter the frame counter is zero and the turn counter grew by
+the payload plus one. -/
+theorem take_lf_resets (c : Counters) (n : Nat) :
+    nextFrame c n true = 0 ∧ nextTurn c n true = c.turn + n + 1 := by
+  exact ⟨rfl, rfl⟩
+
+/-- Without a delimiter both counters grow by exactly the payload. -/
+theorem take_plain (c : Counters) (n : Nat) :
+    nextFrame c n false = c.frame + n ∧ nextTurn c n false = c.turn + n := by
+  exact ⟨rfl, rfl⟩
+
+/-- Saturating remaining time: `max 0 (budget - elapsed)`. Natural-number
+subtraction already truncates at zero. -/
+def remaining (budget elapsed : Nat) : Nat := budget - elapsed
+
+theorem remaining_le (budget elapsed : Nat) : remaining budget elapsed ≤ budget := by
+  unfold remaining
+  omega
+
+theorem remaining_zero (budget elapsed : Nat) (h : budget ≤ elapsed) :
+    remaining budget elapsed = 0 := by
+  unfold remaining
+  omega
+
+theorem remaining_add (budget elapsed : Nat) (h : elapsed ≤ budget) :
+    remaining budget elapsed + elapsed = budget := by
+  unfold remaining
+  omega
+
+/-- Checked addition below 2^64 and the three-term token sum. -/
+def addChecked (a b : Nat) : Option Nat :=
+  if a + b < 18446744073709551616 then some (a + b) else none
+
+def add3 (a b c : Nat) : Option Nat :=
+  match addChecked a b with
+  | none => none
+  | some s => addChecked s c
+
+theorem add3_some (a b c : Nat) (h : a + b + c < 18446744073709551616) :
+    add3 a b c = some (a + b + c) := by
+  have h1 : a + b < 18446744073709551616 := by omega
+  unfold add3 addChecked
+  simp [h1, h]
+
+theorem add3_none (a b c : Nat) (h : ¬ a + b + c < 18446744073709551616) :
+    add3 a b c = none := by
+  by_cases h1 : a + b < 18446744073709551616
+  · unfold add3 addChecked
+    simp [h1, h]
+  · unfold add3 addChecked
+    simp [h1]
+
+-- Boundary vectors mirrored by claude/bounds_test.odin.
+example : acceptCount 0 0 0 = some 0 := by decide
+example : acceptCount 3 2 5 = some 5 := by decide
+example : acceptCount 3 3 5 = none := by decide
+example : acceptCount 0 18446744073709551615 18446744073709551615 = some 18446744073709551615 := by decide
+example : acceptCount 1 18446744073709551615 18446744073709551615 = none := by decide
+example : remaining 10 3 = 7 := by decide
+example : remaining 10 10 = 0 := by decide
+example : remaining 10 18446744073709551615 = 0 := by decide
+example : add3 1 2 3 = some 6 := by decide
+example : add3 18446744073709551615 1 0 = none := by decide
+example : add3 18446744073709551614 1 1 = none := by decide
+example : add3 18446744073709551613 1 1 = some 18446744073709551615 := by decide
+
+end Claude

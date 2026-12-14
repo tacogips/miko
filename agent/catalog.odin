@@ -4,6 +4,7 @@ package agent
 
 import "core:mem"
 
+@(private = "file")
 CATALOG := [Vendor]Vendor_Info {
 	.ClaudeCode   = {"claude-code", "claude", "", true, true, false, true, false},
 	.Codex        = {"codex", "codex", "", true, true, false, true, false},

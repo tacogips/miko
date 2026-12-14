@@ -99,8 +99,14 @@ build_request :: proc(h: ^Handle, input: agent.Turn_Input, a: mem.Allocator) -> 
 	}
 	ok := put(&buf, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[")
 	if ok && h.system_prompt != "" {
+		// An allocation failure here must surface; an empty block would
+		// silently drop the caller's instructions.
+		instructions, ierr := strings.concatenate({"Instructions:\n", h.system_prompt}, a)
+		if ierr != nil {
+			return nil, make_error(.OutOfMemory, 0, "")
+		}
 		ok = put(&buf, "{\"type\":\"text\",\"text\":") &&
-		     put_json_string(&buf, strings.concatenate({"Instructions:\n", h.system_prompt}, a)) &&
+		     put_json_string(&buf, instructions) &&
 		     put(&buf, "},")
 	}
 	ok = ok && put(&buf, "{\"type\":\"text\",\"text\":") && put_json_string(&buf, input.prompt) && put(&buf, "}]}}\n")

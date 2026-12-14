@@ -31,13 +31,15 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn"]
+depends = ["test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude"]
 
 [tasks."test:consumer"]
 run = '''
 set -eu
 mkdir -p .raven
 for mode in none speed; do
+  odin build tests/stream -vet -o:"$mode" -out:".raven/stream-$mode"
+  ".raven/stream-$mode"
   odin build tests/consumer -vet -o:"$mode" -out:".raven/catalog-$mode"
   ".raven/catalog-$mode" >".raven/catalog-$mode.tsv"
 done
@@ -64,7 +66,7 @@ mkdir "$work/ok" "$work/ignore_term"
 odin build claude/tests/fixture -vet -out:"$work/fixture"
 ln "$work/fixture" "$work/linked"
 mv -f "$work/linked" .raven/claude-fixture
-odin test claude -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/claude-tests"
+odin test claude -vet -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/claude-tests"
 for mode in none speed; do
   odin build tests/process -vet -o:"$mode" -out:"$work/consumer"
   python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/fixture" "$work/ok" "$work/ignore_term"
@@ -78,4 +80,27 @@ run = [
   "quint test agent/agent.qnt --match '_run$' --backend typescript --seed=12345",
   "RAVEN_RUNNER=agent/replay .raven/raven quint test agent/agent.qnt safe 100 60 12345",
   "quint run agent/agent.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1",
+]
+
+[tasks."verify:claude"]
+depends = ["build:raven"]
+run = [
+  ".raven/raven lean prove claude/proofs/Claude.lean",
+  ".raven/raven quint check claude/driver.qnt",
+  '''set -eu
+  d=$(mktemp -d .raven/driver.XXXXXXXX)
+  odin build claude/replay -vet -vet-packages:main -out:"$d/replay"
+  quint test claude/driver.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+  set -- "$d"/*_run.itf.json
+  test "$#" -ge 10
+  "$d/replay" "$@"
+  for trace do
+    code=0
+    "$d/replay" --mutate-reaps "$trace" >"$trace.log" 2>&1 || code=$?
+    test "$code" -eq 1
+    grep -q '^mismatch reaps expected ' "$trace.log"
+  done
+  ''',
+  "RAVEN_RUNNER=claude/replay .raven/raven quint test claude/driver.qnt safe 100 60 12345",
+  "quint run claude/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1",
 ]

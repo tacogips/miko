@@ -222,7 +222,10 @@ resolve_claude :: proc(path: string, a: mem.Allocator) -> (exe: cstring, err: ag
 		if len(dir) == 0 || dir[0] != '/' {
 			return nil, make_error(.InvalidParams, 0, "PATH has an empty or relative component")
 		}
-		candidate := strings.concatenate({dir, "/claude"}, a)
+		candidate, cand_err := strings.concatenate({dir, "/claude"}, a)
+		if cand_err != nil {
+			return nil, make_error(.OutOfMemory, 0, "")
+		}
 		cs, ok := to_cstr(candidate, a)
 		if !ok {
 			return nil, make_error(.OutOfMemory, 0, "")
@@ -333,7 +336,10 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		return nil, make_error(.OutOfMemory, 0, "")
 	}
 	for i in 0 ..< count {
-		entry := strings.concatenate({names[i], "=", values[i]}, scratch)
+		entry, entry_err := strings.concatenate({names[i], "=", values[i]}, scratch)
+		if entry_err != nil {
+			return nil, make_error(.OutOfMemory, 0, "")
+		}
 		cs, ok := to_cstr(entry, scratch)
 		if !ok {
 			return nil, make_error(.OutOfMemory, 0, "")
