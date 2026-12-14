@@ -575,6 +575,7 @@ turn_outcome :: proc(t: ^Turn) -> Outcome {
 	case .Cancelled:
 		out.err = Agent_Error {
 			kind = .Cancelled,
+			unknown_outcome = t.primary.unknown_outcome,
 		}
 	case .Failure, .Pending:
 		e := t.primary

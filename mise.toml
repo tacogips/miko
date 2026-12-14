@@ -31,7 +31,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["test:consumer", "verify:saturation", "test:agent"]
+depends = ["test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn"]
 
 [tasks."test:consumer"]
 run = '''
@@ -53,4 +53,29 @@ run = [
   "mkdir -p .raven",
   "odin test agent -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-debug",
   "odin test agent -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-speed",
+]
+
+[tasks."test:process"]
+run = '''
+set -eu
+mkdir -p .raven
+work=$(mktemp -d "$PWD/.raven/process.XXXXXXXX")
+mkdir "$work/ok" "$work/ignore_term"
+odin build claude/tests/fixture -vet -out:"$work/fixture"
+ln "$work/fixture" "$work/linked"
+mv -f "$work/linked" .raven/claude-fixture
+odin test claude -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/claude-tests"
+for mode in none speed; do
+  odin build tests/process -vet -o:"$mode" -out:"$work/consumer"
+  python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/fixture" "$work/ok" "$work/ignore_term"
+done
+'''
+
+[tasks."verify:turn"]
+depends = ["build:raven"]
+run = [
+  ".raven/raven quint check agent/agent.qnt",
+  "quint test agent/agent.qnt --match '_run$' --backend typescript --seed=12345",
+  "RAVEN_RUNNER=agent/replay .raven/raven quint test agent/agent.qnt safe 100 60 12345",
+  "quint run agent/agent.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1",
 ]

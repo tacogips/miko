@@ -1,0 +1,628 @@
+package claude
+
+// Stream-JSON interpretation. Everything here is synchronous and driven by
+// complete, size-checked, UTF-8-validated stdout lines. Frame views (strings
+// pointing into the frame buffer) expire when handle_frame returns; anything
+// retained is copied into turn scratch first.
+
+import "core:c"
+import "core:mem"
+import "core:strings"
+import "core:unicode/utf8"
+
+import "../agent"
+
+// Fixed numeric protocol diagnostics (Agent_Error.code with kind .Protocol).
+P_MALFORMED :: 1
+P_UTF8 :: 2
+P_BLANK :: 3
+P_FRAME_LIMIT :: 4
+P_TURN_LIMIT :: 5
+P_UNKNOWN_TYPE :: 6
+P_SESSION_CONFLICT :: 7
+P_DUPLICATE_RESULT :: 8
+P_AFTER_RESULT :: 9
+P_BAD_FIELD :: 10
+P_MISSING_RESULT :: 11
+P_UNTERMINATED :: 12
+P_USAGE :: 13
+P_JSON_LIMIT :: 14
+P_ANSWER_LIMIT :: 15
+
+Answer_Src :: enum u8 {
+	None,
+	Result,
+	Snapshot,
+	Deltas,
+}
+
+Failure :: struct {
+	kind: agent.Error_Kind,
+	code: i64,
+	msg:  string,
+}
+
+Run :: struct {
+	h:            ^Handle,
+	scratch:      mem.Allocator,
+	sink:         agent.Event_Sink,
+	cancel:       agent.Cancel,
+	life:         Life,
+	life_rejects: int,
+
+	// child
+	pid:          c.int,
+	in_wr:        c.int,
+	out_rd:       c.int,
+	req:          []u8,
+	req_off:      int,
+	write_done:   bool,
+	stdin_broken: bool,
+	exited:       bool,
+	overrun:      bool,
+	reaped_ok:    bool,
+	status:       c.int,
+
+	// stdout framing
+	frame:        [dynamic]u8,
+	counters:     Stream_Counters,
+	arena:        mem.Dynamic_Arena,
+	arena_alloc:  mem.Allocator,
+
+	// interpretation
+	selected_model: string,
+	text:           [dynamic]u8,
+	snap:           [dynamic]u8,
+	result_text:    string,
+	session_id:     string,
+	init_model:     string,
+	stop_reason:    string,
+	answer_src:     Answer_Src,
+	retained:       u64,
+	context_used:   u64,
+	have_context:   bool,
+	final_usage:    agent.Usage,
+	last_usage:     agent.Usage,
+	have_final:     bool,
+	have_last:      bool,
+	result_seen:    bool,
+
+	failed:         bool,
+	failure:        Failure,
+	deadline_ms:    u64,
+	grace_end_ms:   u64,
+}
+
+life_apply :: proc(r: ^Run, op: Life_Op) {
+	if !life_step(&r.life, op) {
+		r.life_rejects += 1
+	}
+}
+
+// latch records the first failure, seals emission and starts the stop via the
+// lifecycle operation that names the cause.
+latch :: proc(r: ^Run, kind: agent.Error_Kind, code: i64, msg: string, op: Life_Op) {
+	if r.failed {
+		return
+	}
+	r.failed = true
+	r.failure = Failure{kind, code, msg}
+	life_apply(r, op)
+}
+
+protocol :: proc(r: ^Run, code: i64, msg: string) {
+	latch(r, .Protocol, code, msg, .Fault)
+}
+
+retain_add :: proc(r: ^Run, n: u64) -> bool {
+	total, ok := accept_count(r.retained, n, r.h.limits.max_turn_bytes)
+	if !ok {
+		return false
+	}
+	r.retained = total
+	return true
+}
+
+retain_sub :: proc(r: ^Run, n: u64) {
+	if n > r.retained {
+		r.retained = 0
+	} else {
+		r.retained -= n
+	}
+}
+
+// retain_string copies s into scratch, charging the turn budget.
+retain_string :: proc(r: ^Run, s: string) -> (out: string, ok: bool) {
+	if !retain_add(r, u64(len(s))) {
+		protocol(r, P_ANSWER_LIMIT, "retained output exceeds the turn limit")
+		return "", false
+	}
+	copy_s, cok := clone_str(s, r.scratch)
+	if !cok {
+		latch(r, .OutOfMemory, 0, "", .Fault)
+		return "", false
+	}
+	return copy_s, true
+}
+
+// emit delivers one event through the live sink. A refused event latches
+// .Cancelled; the event still counts as visible output.
+emit :: proc(r: ^Run, ev: agent.Event) -> bool {
+	if r.failed || !life_may_emit(&r.life) {
+		return false
+	}
+	life_apply(r, .Emit)
+	if r.sink.emit != nil && !r.sink.emit(r.sink.ctx, ev) {
+		latch(r, .Cancelled, 0, "event sink stopped", .Cancel)
+		return false
+	}
+	return true
+}
+
+deny :: proc(r: ^Run) {
+	if r.failed {
+		return
+	}
+	emit(r, agent.Event{kind = .PermissionDenied, text = "tool or permission request denied"})
+	latch(r, .UnsupportedCapability, 0, "tool or permission request denied", .Deny)
+}
+
+// --- stdout line assembly ---------------------------------------------------
+
+// feed splits chunk into lines, accounting bytes against the frame and turn
+// limits before anything is appended.
+feed :: proc(r: ^Run, chunk: []u8) {
+	i := 0
+	for i < len(chunk) && !r.failed {
+		rest := chunk[i:]
+		seg := len(rest)
+		has_lf := false
+		for b, k in rest {
+			if b == '\n' {
+				seg = k
+				has_lf = true
+				break
+			}
+		}
+		fcap := r.h.limits.max_frame_bytes
+		tcap := r.h.limits.max_turn_bytes
+		if !take_bytes(&r.counters, u64(seg), has_lf, fcap, tcap) {
+			if _, ok := accept_count(r.counters.frame, u64(seg), fcap); !ok {
+				protocol(r, P_FRAME_LIMIT, "stdout line exceeds the frame limit")
+			} else {
+				protocol(r, P_TURN_LIMIT, "stdout exceeds the turn limit")
+			}
+			return
+		}
+		if seg > 0 {
+			if _, err := append(&r.frame, ..rest[:seg]); err != nil {
+				latch(r, .OutOfMemory, 0, "", .Fault)
+				return
+			}
+		}
+		if has_lf {
+			process_frame(r)
+			clear(&r.frame)
+			i += seg + 1
+		} else {
+			i += seg
+		}
+	}
+}
+
+process_frame :: proc(r: ^Run) {
+	n := len(r.frame)
+	if n > 0 && r.frame[n - 1] == '\r' {
+		n -= 1
+	}
+	line := string(r.frame[:n])
+	if n == 0 {
+		protocol(r, P_BLANK, "blank stdout line")
+		return
+	}
+	if !utf8.valid_string(line) {
+		protocol(r, P_UTF8, "stdout line is not UTF-8")
+		return
+	}
+	free_all(r.arena_alloc)
+	v, fail := json_parse(line, r.arena_alloc)
+	switch fail {
+	case .None:
+		handle_frame(r, v)
+	case .Syntax, .Duplicate:
+		protocol(r, P_MALFORMED, "malformed JSON frame")
+	case .Depth, .Too_Large:
+		protocol(r, P_JSON_LIMIT, "JSON frame exceeds structural limits")
+	case .Memory:
+		latch(r, .OutOfMemory, 0, "", .Fault)
+	}
+}
+
+// --- frame interpretation -----------------------------------------------------
+
+is_tool_type :: proc(t: string) -> bool {
+	return t == "tool_use" || t == "tool_result" || t == "server_tool_use" || t == "mcp_tool_use"
+}
+
+has_tool_block :: proc(v: Json) -> bool {
+	msg, found := json_get(v, "message")
+	if !found {
+		return false
+	}
+	content, cfound := json_get(msg, "content")
+	if !cfound || content.kind != .Array {
+		return false
+	}
+	for item in content.items {
+		t, _, _ := json_string(item, "type")
+		if is_tool_type(t) {
+			return true
+		}
+	}
+	return false
+}
+
+handle_frame :: proc(r: ^Run, v: Json) {
+	if v.kind != .Object {
+		protocol(r, P_BAD_FIELD, "frame is not an object")
+		return
+	}
+	ftype, has_type, type_ok := json_string(v, "type")
+	if !has_type || !type_ok {
+		protocol(r, P_BAD_FIELD, "frame type missing")
+		return
+	}
+	if r.result_seen {
+		if ftype == "result" {
+			protocol(r, P_DUPLICATE_RESULT, "duplicate result")
+		} else {
+			protocol(r, P_AFTER_RESULT, "record after result")
+		}
+		return
+	}
+	sid, sid_present, sid_ok := json_string(v, "session_id")
+	if !sid_ok {
+		protocol(r, P_BAD_FIELD, "invalid session id")
+		return
+	}
+	if sid_present && len(sid) > 0 {
+		if r.session_id == "" {
+			copy_s, ok := retain_string(r, sid)
+			if !ok {
+				return
+			}
+			r.session_id = copy_s
+		} else if r.session_id != sid {
+			protocol(r, P_SESSION_CONFLICT, "conflicting session ids")
+			return
+		}
+	}
+	switch ftype {
+	case "system":
+		on_system(r, v)
+	case "stream_event":
+		on_stream_event(r, v)
+	case "assistant":
+		on_assistant(r, v)
+	case "user":
+		if has_tool_block(v) {
+			deny(r)
+		}
+	case "result":
+		on_result(r, v)
+	case "control_request":
+		deny(r)
+	case "rate_limit_event", "keep_alive":
+		// progress only
+	case:
+		protocol(r, P_UNKNOWN_TYPE, "unknown record type")
+	}
+}
+
+on_system :: proc(r: ^Run, v: Json) {
+	subtype, _, _ := json_string(v, "subtype")
+	if subtype != "init" {
+		return
+	}
+	model, present, ok := json_string(v, "model")
+	if !ok {
+		protocol(r, P_BAD_FIELD, "invalid init model")
+		return
+	}
+	if present && r.init_model == "" {
+		copy_s, cok := retain_string(r, model)
+		if cok {
+			r.init_model = copy_s
+		}
+	}
+}
+
+on_stream_event :: proc(r: ^Run, v: Json) {
+	ev, found := json_get(v, "event")
+	if !found || ev.kind != .Object {
+		protocol(r, P_BAD_FIELD, "invalid stream event")
+		return
+	}
+	etype, _, _ := json_string(ev, "type")
+	switch etype {
+	case "content_block_start":
+		cb, cfound := json_get(ev, "content_block")
+		if cfound {
+			t, _, _ := json_string(cb, "type")
+			if is_tool_type(t) {
+				deny(r)
+			}
+		}
+	case "content_block_delta":
+		delta, dfound := json_get(ev, "delta")
+		if !dfound || delta.kind != .Object {
+			protocol(r, P_BAD_FIELD, "invalid delta")
+			return
+		}
+		dtype, _, _ := json_string(delta, "type")
+		switch dtype {
+		case "text_delta":
+			text, present, ok := json_string(delta, "text")
+			if !present || !ok {
+				protocol(r, P_BAD_FIELD, "invalid text delta")
+				return
+			}
+			if len(text) == 0 {
+				return
+			}
+			if !retain_add(r, u64(len(text))) {
+				protocol(r, P_ANSWER_LIMIT, "retained output exceeds the turn limit")
+				return
+			}
+			if _, err := append(&r.text, ..transmute([]u8)text); err != nil {
+				latch(r, .OutOfMemory, 0, "", .Fault)
+				return
+			}
+			emit(r, agent.Event{kind = .TextDelta, text = text})
+		case "thinking_delta":
+			text, present, ok := json_string(delta, "thinking")
+			if !present || !ok {
+				protocol(r, P_BAD_FIELD, "invalid thinking delta")
+				return
+			}
+			if len(text) > 0 {
+				emit(r, agent.Event{kind = .ThinkingDelta, text = text})
+			}
+		case "input_json_delta":
+			deny(r)
+		case:
+			// signature and citation deltas carry no answer
+		}
+	}
+}
+
+on_assistant :: proc(r: ^Run, v: Json) {
+	if has_tool_block(v) {
+		deny(r)
+		return
+	}
+	if e, has_err := json_get(v, "error"); has_err && e.kind != .Null && !(e.kind == .Bool && !e.boolean) {
+		latch(r, .Process, 0, "provider reported failure", .Provider_Fail)
+		return
+	}
+	parent, has_parent := json_get(v, "parent_tool_use_id")
+	top := !has_parent || parent.kind == .Null
+	if !top {
+		return
+	}
+	msg, found := json_get(v, "message")
+	if !found || msg.kind != .Object {
+		protocol(r, P_BAD_FIELD, "invalid assistant message")
+		return
+	}
+	if content, cfound := json_get(msg, "content"); cfound && content.kind == .Array {
+		joined := make([dynamic]u8, 0, 64, r.arena_alloc)
+		for item in content.items {
+			t, _, _ := json_string(item, "type")
+			if t != "text" {
+				continue
+			}
+			s, present, ok := json_string(item, "text")
+			if !present || !ok {
+				protocol(r, P_BAD_FIELD, "invalid text block")
+				return
+			}
+			if _, err := append(&joined, ..transmute([]u8)s); err != nil {
+				latch(r, .OutOfMemory, 0, "", .Fault)
+				return
+			}
+			if u64(len(joined)) > r.h.limits.max_turn_bytes {
+				protocol(r, P_ANSWER_LIMIT, "retained output exceeds the turn limit")
+				return
+			}
+		}
+		if len(strings.trim_space(string(joined[:]))) > 0 {
+			retain_sub(r, u64(len(r.snap)))
+			clear(&r.snap)
+			if !retain_add(r, u64(len(joined))) {
+				protocol(r, P_ANSWER_LIMIT, "retained output exceeds the turn limit")
+				return
+			}
+			if _, err := append(&r.snap, ..joined[:]); err != nil {
+				latch(r, .OutOfMemory, 0, "", .Fault)
+				return
+			}
+		}
+	}
+	if usage_obj, ufound := json_get(msg, "usage"); ufound && usage_obj.kind == .Object {
+		fresh, has_fresh, ok1 := json_count(usage_obj, "input_tokens")
+		cc, _, ok2 := json_count(usage_obj, "cache_creation_input_tokens")
+		cr, _, ok3 := json_count(usage_obj, "cache_read_input_tokens")
+		if !ok1 || !ok2 || !ok3 {
+			protocol(r, P_USAGE, "invalid usage counts")
+			return
+		}
+		if has_fresh {
+			used, sum_ok := add3_checked(fresh, cc, cr)
+			if !sum_ok {
+				protocol(r, P_USAGE, "usage counts overflow")
+				return
+			}
+			r.context_used = used
+			r.have_context = true
+			u := agent.Usage{present = {.Context_Used}, context_used = used}
+			r.last_usage = u
+			r.have_last = true
+			emit(r, agent.Event{kind = .Usage, usage = u})
+		}
+	}
+}
+
+// context_window picks modelUsage.contextWindow by exact reported model, then
+// the selected model, then a sole entry; ambiguity omits the value.
+context_window :: proc(v: Json, init_model, selected: string) -> (w: u64, ok: bool) {
+	mu, found := json_get(v, "modelUsage")
+	if !found || mu.kind != .Object {
+		return 0, false
+	}
+	for name in ([2]string{init_model, selected}) {
+		if name == "" {
+			continue
+		}
+		for key, i in mu.keys {
+			if key == name {
+				n, present, nok := json_count(mu.items[i], "contextWindow")
+				if present && nok {
+					return n, true
+				}
+				return 0, false
+			}
+		}
+	}
+	if len(mu.keys) == 1 {
+		n, present, nok := json_count(mu.items[0], "contextWindow")
+		if present && nok {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+on_result :: proc(r: ^Run, v: Json) {
+	r.result_seen = true
+	if pd, found := json_get(v, "permission_denials"); found && pd.kind == .Array && len(pd.items) > 0 {
+		deny(r)
+		return
+	}
+	subtype, _, sub_ok := json_string(v, "subtype")
+	is_error := false
+	if ie, found := json_get(v, "is_error"); found && ie.kind != .Null {
+		if ie.kind != .Bool {
+			protocol(r, P_BAD_FIELD, "invalid is_error")
+			return
+		}
+		is_error = ie.boolean
+	}
+	if !sub_ok {
+		protocol(r, P_BAD_FIELD, "invalid subtype")
+		return
+	}
+	if is_error || subtype != "success" {
+		latch(r, .Process, 0, "provider reported failure", .Provider_Fail)
+		return
+	}
+	text, text_present, text_ok := json_string(v, "result")
+	if !text_ok {
+		protocol(r, P_BAD_FIELD, "invalid result text")
+		return
+	}
+	stop, _, stop_ok := json_string(v, "stop_reason")
+	if !stop_ok {
+		protocol(r, P_BAD_FIELD, "invalid stop reason")
+		return
+	}
+
+	// Final usage.
+	usage := agent.Usage{}
+	own := false
+	if u, found := json_get(v, "usage"); found && u.kind == .Object {
+		fresh, has_fresh, e1 := json_count(u, "input_tokens")
+		cc, _, e2 := json_count(u, "cache_creation_input_tokens")
+		cr, has_cr, e3 := json_count(u, "cache_read_input_tokens")
+		out, has_out, e4 := json_count(u, "output_tokens")
+		total, has_total, e5 := json_count(u, "total_tokens")
+		reasoning, has_reasoning, e6 := u64(0), false, true
+		if details, dfound := json_get(u, "output_tokens_details"); dfound && details.kind == .Object {
+			reasoning, has_reasoning, e6 = json_count(details, "reasoning_tokens")
+		}
+		if !(e1 && e2 && e3 && e4 && e5 && e6) {
+			protocol(r, P_USAGE, "invalid usage counts")
+			return
+		}
+		if has_fresh {
+			sum, sum_ok := add3_checked(fresh, cc, cr)
+			if !sum_ok {
+				protocol(r, P_USAGE, "usage counts overflow")
+				return
+			}
+			usage.present += {.Input}
+			usage.input_tokens = sum
+		}
+		if has_cr {
+			usage.present += {.Cached_Input}
+			usage.cached_input_tokens = cr
+		}
+		if has_out {
+			usage.present += {.Output}
+			usage.output_tokens = out
+		}
+		if has_total {
+			usage.present += {.Total}
+			usage.total_tokens = total
+		}
+		if has_reasoning {
+			usage.present += {.Reasoning_Output}
+			usage.reasoning_output_tokens = reasoning
+		}
+	}
+	if cost, found := json_get(v, "total_cost_usd"); found {
+		if f, fok := json_float(cost); fok && f >= 0 {
+			usage.present += {.Cost_USD}
+			usage.cost_usd = f
+		}
+	}
+	if w, wok := context_window(v, r.init_model, r.selected_model); wok {
+		usage.present += {.Context_Window}
+		usage.context_window = w
+	}
+	own = card(usage.present) > 0
+	if r.have_context {
+		usage.present += {.Context_Used}
+		usage.context_used = r.context_used
+	}
+
+	// Stage the answer source: nonblank result, else assistant snapshot, else deltas.
+	if text_present && len(strings.trim_space(text)) > 0 {
+		copy_s, ok := retain_string(r, text)
+		if !ok {
+			return
+		}
+		r.result_text = copy_s
+		r.answer_src = .Result
+	} else if len(strings.trim_space(string(r.snap[:]))) > 0 {
+		r.answer_src = .Snapshot
+	} else if len(strings.trim_space(string(r.text[:]))) > 0 {
+		r.answer_src = .Deltas
+	}
+	if stop != "" {
+		copy_s, ok := retain_string(r, stop)
+		if !ok {
+			return
+		}
+		r.stop_reason = copy_s
+	}
+	if own {
+		r.final_usage = usage
+		r.have_final = true
+		emit(r, agent.Event{kind = .Usage, usage = usage})
+	}
+	if r.failed {
+		return
+	}
+	life_apply(r, .Result)
+}

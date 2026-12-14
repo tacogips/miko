@@ -32,3 +32,11 @@ and `AgentGatewayACPV2Turn` for the two lifecycle cases.
 
 The Rust fixture is a historical comparison. Adding a backend or changing
 a policy does not require retaining an obsolete alias or legacy behavior.
+
+## Offline verification
+
+Run `mise run test` on macOS after checking out the Raven submodule. Tests
+exercise a scripted agent and a local child executable with a temporary
+working directory. The process tests use the Claude Code driver with synthetic
+stream frames and a deadline. They never launch an installed provider.
+A live provider session has not yet been validated.
