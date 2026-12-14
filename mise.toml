@@ -31,7 +31,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["test:consumer", "build:raven"]
+depends = ["test:consumer", "verify:saturation"]
 
 [tasks."test:consumer"]
 run = '''
@@ -43,3 +43,7 @@ for mode in none speed; do
 done
 cmp .raven/catalog-none.tsv .raven/catalog-speed.tsv
 '''
+
+[tasks."verify:saturation"]
+depends = ["build:raven"]
+run = ".raven/raven lean prove agent/proofs/Saturation.lean"

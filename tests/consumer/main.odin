@@ -6,6 +6,7 @@ import a "../../agent"
 
 // Exercise the public API as a consumer. This binary never starts a provider.
 main :: proc() {
+	check_turns()
 	for v, i in a.vendor_all() {
 		info := a.vendor_info(v)
 		round_trip, ok := a.parse_vendor(info.id)
@@ -23,6 +24,10 @@ main :: proc() {
 		             info.default_api_key_env, info.is_cli, info.supports_mcp, info.supports_models,
 		             info.supports_usage, info.supports_transcription, strings.join(keys,",",context.temp_allocator))
 	}
+	assert(a.next_delay(1<<63, max(u64)) == max(u64))
+	assert(a.next_delay((1<<63)-1, max(u64)) == max(u64)-1)
+	assert(a.retry_delay({10, 1, max(u64)}, max(u32)) == max(u64))
+	assert(a.retry_delay({10, 0, 60000}, max(u32)) == 0)
 	for attempts in ([]u32{0,1,2,9,10,11,max(u32)}) {
 		for start in ([]u64{0,1,500,60000,60001,max(u64)}) {
 			for bound in ([]u64{0,1,4096,60000,60001,max(u64)}) {

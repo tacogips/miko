@@ -14,10 +14,10 @@ clamp_retry :: proc(p: Retry_Policy) -> Retry_Policy {
 	return Retry_Policy{max_attempts = attempts, initial_delay_ms = initial, max_delay_ms = maximum}
 }
 
-// min(M, 2*previous). `previous` is clamped to M first so the product stays <= 120000.
+// Saturate before doubling, including for callers with an unclamped maximum.
 next_delay :: proc(previous, maximum: u64) -> u64 {
-	p := min(previous, maximum)
-	return min(maximum, p * 2)
+	if previous >= maximum - min(previous, maximum) {return maximum}
+	return previous * 2
 }
 
 // Delay before retry number `retry` (1-based) under a clamped policy.
@@ -25,8 +25,9 @@ retry_delay :: proc(p: Retry_Policy, retry: u32) -> u64 {
 	if retry == 0 {
 		return 0
 	}
-	d := p.initial_delay_ms
+	d := min(p.initial_delay_ms, p.max_delay_ms)
 	for _ in 1 ..< retry {
+		if d == 0 || d == p.max_delay_ms {break}
 		d = next_delay(d, p.max_delay_ms)
 	}
 	return d
