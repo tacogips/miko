@@ -414,6 +414,14 @@ turn_complete :: proc(t: ^Turn, result: Turn_Result) -> (ok: bool, err: Agent_Er
 		t.oom = true
 		return false, Agent_Error{kind = .OutOfMemory}
 	}
+	// Flush first: queued usage events are only recorded once they are processed.
+	if !turn_flush(t) && t.oom {
+		free_string(text, t.a)
+		free_string(stop, t.a)
+		free_string(sid, t.a)
+		return false, Agent_Error{kind = .OutOfMemory}
+	}
+	// A false sink during the flush is a cancellation; the machine decides.
 	usage := result.usage
 	if usage.present == {} && t.have_usage {
 		usage = t.last_usage
@@ -426,10 +434,6 @@ turn_complete :: proc(t: ^Turn, result: Turn_Result) -> (ok: bool, err: Agent_Er
 		usage             = usage,
 	}
 	t.have_final = true
-	if !turn_flush(t) && t.oom {
-		return false, Agent_Error{kind = .OutOfMemory}
-	}
-	// A false sink during the flush is a cancellation; the machine decides.
 	return true, {}
 }
 

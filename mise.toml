@@ -46,7 +46,7 @@ cmp .raven/catalog-none.tsv .raven/catalog-speed.tsv
 
 [tasks."verify:saturation"]
 depends = ["build:raven"]
-run = ".raven/raven lean prove agent/proofs/Saturation.lean"
+run = [".raven/raven lean prove agent/proofs/Saturation.lean", ".raven/raven lean prove agent/proofs/Agent.lean"]
 
 [tasks."test:agent"]
 run = [

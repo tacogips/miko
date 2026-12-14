@@ -249,7 +249,7 @@ machine_safe :: proc(m: ^Machine) -> bool {
 	if m.closes > 1 || (m.acquired && m.closes != 0) {
 		return false
 	}
-	if m.waits > 0 && m.waits > m.attempts - 1 {
+	if m.waits > m.attempts || m.waits >= m.policy.max_attempts {
 		return false
 	}
 	if m.phase == .Terminal {
