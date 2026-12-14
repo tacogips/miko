@@ -1,4 +1,4 @@
-package claude
+package wire
 
 // Storage that wipes what it owned before releasing it. Prompt, system and
 // model text pass through frame views, decoded JSON strings and growing

@@ -10,6 +10,7 @@ import "core:strings"
 import "core:testing"
 
 import "../agent"
+import "../process"
 
 // --- finding 1: Closed is absorbing ------------------------------------------------
 
@@ -78,7 +79,7 @@ r2_open_preflights_storage_before_any_allocation :: proc(t: ^testing.T) {
 	// PATH is the only entry, so environment storage is
 	// terminator + "PATH=" value NUL + pointer.
 	fixed := size_of(cstring) + len("PATH") + 1 + 1 + size_of(cstring)
-	max_value := ARG_ENV_BYTES_LIMIT - argv_storage_bytes(len(exe), MODEL_MAX_BYTES) - fixed
+	max_value := process.ARG_ENV_BYTES_LIMIT - argv_storage_bytes(len(exe), MODEL_MAX_BYTES) - fixed
 
 	{
 		cfg := agent.default_config(.ClaudeCode)
@@ -232,6 +233,7 @@ r2_cancel_after_the_final_snapshot_is_recorded_in_the_lifecycle :: proc(t: ^test
 	}
 	d.run.exited = true
 	d.run.reaped_ok = true
+	d.run.exit_clean = true
 	d.run.write_done = true
 	testing.expect_value(t, d.run.life.phase, Phase.Reaped)
 
@@ -245,53 +247,7 @@ r2_cancel_after_the_final_snapshot_is_recorded_in_the_lifecycle :: proc(t: ^test
 
 // --- finding 5: wiping -----------------------------------------------------------------
 
-@(test)
-r2_wipe_arena_zeroes_everything_on_reset :: proc(t: ^testing.T) {
-	backing: mem.Dynamic_Arena
-	mem.dynamic_arena_init(&backing)
-	defer mem.dynamic_arena_destroy(&backing)
-	w: Wipe_Arena
-	wipe_arena_init(&w, mem.dynamic_arena_allocator(&backing))
-	defer wipe_arena_destroy(&w)
-	a := wipe_arena_allocator(&w)
-
-	small := make([]u8, 64, a)
-	huge := make([]u8, WIPE_BLOCK_BYTES * 3, a) // dedicated oversized block
-	for i in 0 ..< len(small) { small[i] = 0xA5 }
-	for i in 0 ..< len(huge) { huge[i] = 0x5A }
-	grown := make([dynamic]u8, 0, 4, a)
-	for _ in 0 ..< 1000 {
-		append(&grown, 0xC3) // many resizes inside the arena
-	}
-	copies := [?][]u8{small, huge, grown[:]}
-	free_all(a)
-	for c in copies {
-		for b in c {
-			testing.expect(t, b == 0)
-		}
-	}
-	// Blocks are reused after the reset.
-	again := make([]u8, 64, a)
-	testing.expect(t, again[0] == 0 && len(again) == 64)
-}
-
-@(test)
-r2_append_wiped_zeroes_the_superseded_buffer :: proc(t: ^testing.T) {
-	arena: mem.Dynamic_Arena
-	mem.dynamic_arena_init(&arena)
-	defer mem.dynamic_arena_destroy(&arena)
-	a := mem.dynamic_arena_allocator(&arena)
-
-	d := make([dynamic]u8, 0, 4, a)
-	testing.expect(t, append_wiped(&d, transmute([]u8)string("ABCD")))
-	old := raw_data(d)
-	testing.expect(t, append_wiped(&d, transmute([]u8)string("EFGHIJ"))) // forces growth
-	testing.expect(t, raw_data(d) != old)
-	testing.expect_value(t, string(d[:]), "ABCDEFGHIJ")
-	for i in 0 ..< 4 {
-		testing.expectf(t, old[i] == 0, "old buffer byte %d survived", i)
-	}
-}
+// The wipe arena and append_wiped regressions moved to wire/wipe_test.odin.
 
 @(test)
 r2_close_wipes_the_instructions :: proc(t: ^testing.T) {

@@ -8,10 +8,11 @@ import "core:c"
 import "core:mem"
 
 import "../agent"
+import "../process"
+import "../wire"
 
 READ_CHUNK :: 16 * 1024
 WRITE_CHUNK :: 64 * 1024
-POLL_SLICE_MS :: 20
 DRAIN_READS :: 32
 
 prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink: agent.Event_Sink, cancel: agent.Cancel, scratch: mem.Allocator) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
@@ -44,14 +45,8 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 }
 
 @(private = "file")
-close_pair :: proc(a, b: ^c.int) {
-	close_fd(a)
-	close_fd(b)
-}
-
-@(private = "file")
 setup_failure :: proc(r: ^Run, errno: c.int) -> (agent.Turn_Result, agent.Agent_Error) {
-	transient := errno == EMFILE || errno == ENFILE || errno == EAGAIN || errno == ENOMEM || errno == EINTR
+	transient := errno == process.EMFILE || errno == process.ENFILE || errno == process.EAGAIN || errno == process.ENOMEM || errno == process.EINTR
 	if transient {
 		life_apply(r, .Setup_Fail)
 	} else {
@@ -80,13 +75,12 @@ run_attempt :: proc(h: ^Handle, req: []u8, argv: [^]cstring, model: string, atte
 	r.cancel = cancel
 	r.req = req
 	r.selected_model = model
-	r.in_wr = -1
-	r.out_rd = -1
+	process.child_init(&r.child)
 	life_apply(r, .Init)
 
-	wipe_arena_init(&r.arena, scratch)
-	defer wipe_arena_destroy(&r.arena)
-	r.arena_alloc = wipe_arena_allocator(&r.arena)
+	wire.wipe_arena_init(&r.arena, scratch)
+	defer wire.wipe_arena_destroy(&r.arena)
+	r.arena_alloc = wire.wipe_arena_allocator(&r.arena)
 	frame, f_err := make([dynamic]u8, 0, 4096, scratch)
 	text, t_err := make([dynamic]u8, 0, 0, scratch)
 	snap, s_err := make([dynamic]u8, 0, 0, scratch)
@@ -96,9 +90,9 @@ run_attempt :: proc(h: ^Handle, req: []u8, argv: [^]cstring, model: string, atte
 	r.frame = frame
 	r.text = text
 	r.snap = snap
-	defer wipe_dynamic(&r.frame)
-	defer wipe_dynamic(&r.text)
-	defer wipe_dynamic(&r.snap)
+	defer wire.wipe_dynamic(&r.frame)
+	defer wire.wipe_dynamic(&r.text)
+	defer wire.wipe_dynamic(&r.snap)
 
 	r.deadline_ms = now_of(h) + h.limits.timeout_ms
 
@@ -110,52 +104,42 @@ run_attempt :: proc(h: ^Handle, req: []u8, argv: [^]cstring, model: string, atte
 			return setup_failure(r, e)
 		}
 	}
-	in_rd, in_wr, e1 := make_pipe()
-	if e1 != 0 {
-		return setup_failure(r, e1)
-	}
-	out_rd, out_wr, e2 := make_pipe()
-	if e2 != 0 {
-		a, b := in_rd, in_wr
-		close_pair(&a, &b)
-		return setup_failure(r, e2)
-	}
-	if c_fcntl(in_wr, F_SETNOSIGPIPE, c.int(1)) != 0 || !set_nonblock(in_wr) || !set_nonblock(out_rd) {
-		e := sys_errno()
-		a, b, c2, d := in_rd, in_wr, out_rd, out_wr
-		close_pair(&a, &b)
-		close_pair(&c2, &d)
-		return setup_failure(r, e)
-	}
-	if cancel_requested(cancel) {
-		a, b, c2, d := in_rd, in_wr, out_rd, out_wr
-		close_pair(&a, &b)
-		close_pair(&c2, &d)
+	// Launch is transactional inside process: pipes, a recheck of the token
+	// immediately before spawn, and a private group. On any failure no end and
+	// no child remains. On success r.child owns everything until cleanup_child.
+	spec := process.Launch_Spec{exe = h.exe, argv = argv, envp = h.envp, cwd = h.cwd}
+	launched := process.launch(&r.child, spec, launch_cancelled, r)
+	switch launched.stage {
+	case .None:
+	case .Setup:
+		return setup_failure(r, launched.err)
+	case .Cancelled:
 		return cancelled_before_spawn(r)
-	}
-	pid, serr := spawn_child(h.exe, argv, h.envp, h.cwd, in_rd, out_wr)
-	a, d := in_rd, out_wr
-	close_pair(&a, &d) // the child's ends never stay open in the parent
-	if serr != 0 {
-		b, c2 := in_wr, out_rd
-		close_pair(&b, &c2)
+	case .Spawn:
 		life_apply(r, .Spawn_Fail)
 		life_apply(r, .Finish)
-		return agent.Turn_Result{}, make_error(.Process, i64(serr), "child spawn failed")
+		return agent.Turn_Result{}, make_error(.Process, i64(launched.err), "child spawn failed")
 	}
-	r.pid = pid
-	r.in_wr = in_wr
-	r.out_rd = out_rd
 	life_apply(r, .Spawn)
+	if h.spawn_hook != nil {
+		h.spawn_hook(h.hook_ctx, process.leader_pid(&r.child))
+	}
 
 	pump(r)
 	cleanup_child(r)
 	result, err = decide(r)
 	if err.kind != .None {
 		// A failed turn returns nothing, so the retained answer text is wiped.
-		wipe_string(r.result_text)
+		wire.wipe_string(r.result_text)
 	}
 	return result, err
+}
+
+// launch_cancelled is the last cancellation check before the child exists.
+@(private = "file")
+launch_cancelled :: proc(ctx: rawptr) -> bool {
+	r := (^Run)(ctx)
+	return cancel_requested(r.cancel)
 }
 
 // mark_exited records the observed leader exit through the lifecycle.
@@ -174,14 +158,15 @@ mark_exited :: proc(r: ^Run, clean: bool) {
 
 @(private = "file")
 check_exit :: proc(r: ^Run) -> (lost: bool) {
-	state, clean := poll_exit(r.pid)
-	switch state {
+	info := process.inspect_exit(&r.child)
+	switch info.state {
 	case .Running:
 		return false
 	case .Exited:
-		mark_exited(r, clean)
+		mark_exited(r, info.clean)
 		return false
 	case .Lost:
+		r.lost = true
 		mark_exited(r, false)
 		return true
 	}
@@ -196,41 +181,31 @@ Read_Status :: enum u8 {
 	Failed, // a failure is latched
 }
 
-// read_once performs one read, retrying EINTR so a signal can never truncate
-// the post-exit drain.
+// read_once performs one bounded read (process retries EINTR within its
+// budget) so a signal can never truncate the post-exit drain.
 @(private = "file")
 read_once :: proc(r: ^Run, buf: []u8) -> Read_Status {
-	n: int
-	e: c.int
-	for {
-		n = c_read(r.out_rd, raw_data(buf), uint(len(buf)))
-		if n >= 0 {
-			break
-		}
-		e = sys_errno()
-		if e != EINTR {
-			break
-		}
-	}
-	if n > 0 {
+	n, status, e := process.read_some(&r.child, buf)
+	switch status {
+	case .Progress:
 		feed(r, buf[:n])
 		if r.failed {
 			return .Failed
 		}
 		return .Data
-	}
-	if n == 0 {
-		close_fd(&r.out_rd)
+	case .Eof:
+		process.close_stdout(&r.child)
 		reject_tail(r)
 		if r.failed {
 			return .Failed
 		}
 		return .Closed
-	}
-	if e == EAGAIN {
+	case .Would_Block, .Interrupted:
 		return .Again
+	case .Broken_Pipe, .Failed:
+		latch(r, .Transport, i64(e), "stdout read failed", .Fault)
+		return .Failed
 	}
-	latch(r, .Transport, i64(e), "stdout read failed", .Fault)
 	return .Failed
 }
 
@@ -245,30 +220,32 @@ reject_tail :: proc(r: ^Run) {
 
 @(private = "file")
 write_once :: proc(r: ^Run) {
-	if r.in_wr < 0 {
+	if !process.stdin_open(&r.child) {
 		return
 	}
 	if r.failed || r.life.phase == .Result_Pending {
-		close_fd(&r.in_wr)
+		process.close_stdin(&r.child)
 		return
 	}
 	if r.req_off < len(r.req) {
-		chunk := min(len(r.req) - r.req_off, WRITE_CHUNK)
-		n, e := write_nosigpipe(r.in_wr, &r.req[r.req_off], chunk)
-		if n > 0 {
+		chunk := r.req[r.req_off:][:min(len(r.req) - r.req_off, WRITE_CHUNK)]
+		n, status, e := process.write_some(&r.child, chunk)
+		switch status {
+		case .Progress:
 			r.req_off += n
 			life_apply(r, .Write)
-		} else if e == EPIPE {
+		case .Broken_Pipe:
 			r.stdin_broken = true
-			close_fd(&r.in_wr)
+			process.close_stdin(&r.child)
 			return
-		} else if e != EAGAIN && e != EINTR && e != 0 {
+		case .Would_Block, .Interrupted:
+		case .Failed, .Eof:
 			latch(r, .Transport, i64(e), "stdin write failed", .Fault)
 			return
 		}
 	}
 	if r.req_off == len(r.req) {
-		close_fd(&r.in_wr)
+		process.close_stdin(&r.child)
 		r.write_done = true
 		life_apply(r, .Submit_Done)
 	}
@@ -282,8 +259,9 @@ write_once :: proc(r: ^Run) {
 @(private = "file")
 drain_available :: proc(r: ^Run) {
 	buf: [READ_CHUNK]u8
+	defer mem.zero_explicit(raw_data(buf[:]), len(buf))
 	for _ in 0 ..< DRAIN_READS {
-		if r.out_rd < 0 || r.failed {
+		if !process.stdout_open(&r.child) || r.failed {
 			return
 		}
 		if poll_cancel(r) {
@@ -294,7 +272,7 @@ drain_available :: proc(r: ^Run) {
 			return
 		}
 	}
-	if !r.failed && r.out_rd >= 0 {
+	if !r.failed && process.stdout_open(&r.child) {
 		protocol(r, P_OUTPUT_AFTER_EXIT, "stdout still producing after child exit")
 	}
 }
@@ -304,7 +282,7 @@ drain_available :: proc(r: ^Run) {
 pump :: proc(r: ^Run) {
 	h := r.h
 	buf: [READ_CHUNK]u8
-	fds: [2]Pollfd
+	defer mem.zero_explicit(raw_data(buf[:]), len(buf))
 	for {
 		if r.failed {
 			return
@@ -317,7 +295,7 @@ pump :: proc(r: ^Run) {
 		// Exit status is polled before any budget is judged, so a child that
 		// already exited cleanly is never reported as a timeout.
 		if check_exit(r) {
-			latch(r, .Transport, ECHILD, "child status unavailable", .Fault)
+			latch(r, .Transport, process.ECHILD, "child status unavailable", .Fault)
 			return
 		}
 		if r.exited {
@@ -325,123 +303,99 @@ pump :: proc(r: ^Run) {
 			return
 		}
 		if now >= r.deadline_ms {
-			latch(r, .Transport, ETIMEDOUT, "attempt deadline exceeded", .Deadline)
+			latch(r, .Transport, process.ETIMEDOUT, "attempt deadline exceeded", .Deadline)
 			return
 		}
 		if r.result_seen && r.grace_end_ms == 0 {
 			r.grace_end_ms = now + h.limits.grace_ms
 		}
 		if r.result_seen && now >= r.grace_end_ms {
-			latch(r, .Process, ETIMEDOUT, "child did not exit after result", .Fault)
+			latch(r, .Process, process.ETIMEDOUT, "child did not exit after result", .Fault)
 			return
 		}
 
-		n := 0
-		in_slot, out_slot := -1, -1
-		if r.in_wr >= 0 {
-			fds[n] = Pollfd{fd = r.in_wr, events = POLLOUT}
-			in_slot = n
-			n += 1
-		}
-		if r.out_rd >= 0 {
-			fds[n] = Pollfd{fd = r.out_rd, events = POLLIN}
-			out_slot = n
-			n += 1
-		}
-		timeout := u64(POLL_SLICE_MS)
-		if n == 0 {
-			timeout = 5
-		}
-		timeout = min(timeout, remaining_ms(r.deadline_ms, now))
+		timeout := min(u64(process.POLL_SLICE_MS), process.remaining_ms(r.deadline_ms, now))
 		if r.result_seen {
-			timeout = min(timeout, remaining_ms(r.grace_end_ms, now))
+			timeout = min(timeout, process.remaining_ms(r.grace_end_ms, now))
 		}
-		pr := c_poll(raw_data(fds[:]), c.uint(n), c.int(timeout))
-		if pr < 0 {
-			if e := sys_errno(); e != EINTR {
-				latch(r, .Transport, i64(e), "poll failed", .Fault)
-				return
-			}
-			continue
+		ready := process.wait_ready(&r.child, process.stdin_open(&r.child), process.stdout_open(&r.child), timeout)
+		if ready.failed {
+			latch(r, .Transport, i64(ready.err), "poll failed", .Fault)
+			return
 		}
-		if pr == 0 {
-			continue
-		}
-		if out_slot >= 0 && fds[out_slot].revents & (POLLIN | POLLHUP | POLLERR) != 0 {
+		if ready.stdout_ready {
 			_ = read_once(r, buf[:])
 		}
-		if in_slot >= 0 && !r.failed && fds[in_slot].revents != 0 {
+		if ready.stdin_ready && !r.failed {
 			write_once(r)
 		}
 	}
 }
 
-// stop_child runs the graceful-then-forced stop for a live leader.
+// stop_event maps each actual cleanup operation, in execution order, to the
+// lifecycle transition that models it. It decides nothing.
 @(private = "file")
-stop_child :: proc(r: ^Run) {
-	h := r.h
-	signal_group(r.pid, SIGTERM)
-	life_apply(r, .Term)
-	start := now_of(h)
-	for !r.exited {
-		if check_exit(r) {
-			break
-		}
-		if r.exited || now_of(h) - start >= h.limits.grace_ms {
-			break
-		}
-		sleep_ms(5)
-	}
-	if r.exited {
-		return
-	}
-	signal_group(r.pid, SIGKILL)
-	life_apply(r, .Kill)
-	start = now_of(h)
-	for !r.exited {
-		if check_exit(r) {
-			break
-		}
-		if r.exited || now_of(h) - start >= h.limits.reap_ms {
-			break
-		}
-		sleep_ms(5)
-	}
-	if r.exited {
-		return
-	}
-	// Reap budget exceeded: latch the fault and keep ownership until the
-	// kernel reports the exit. SIGKILL cannot be ignored, so this ends.
-	r.overrun = true
-	life_apply(r, .Overrun)
-	for !r.exited {
-		signal_group(r.pid, SIGKILL)
-		if check_exit(r) {
-			break
-		}
-		sleep_ms(10)
-	}
-}
-
-// cleanup_child releases every per-child resource and reaps the leader.
-cleanup_child :: proc(r: ^Run) {
-	close_fd(&r.in_wr)
-	if r.pid > 0 {
-		if !r.exited {
-			stop_child(r)
-		}
-		close_fd(&r.out_rd)
+stop_event :: proc(ctx: rawptr, ev: process.Stop_Event) {
+	r := (^Run)(ctx)
+	switch ev {
+	case .Term:
+		life_apply(r, .Term)
+	case .Kill:
+		life_apply(r, .Kill)
+	case .Overrun:
+		r.overrun = true
+		life_apply(r, .Overrun)
+	case .Close_Pipes:
 		life_apply(r, .Close_Pipes)
-		// Residual group members (for example a descendant holding stdout)
-		// die before the leader identity is released by waitpid.
-		signal_group(r.pid, SIGKILL)
+	case .Residual_Kill:
+		// A real group signal. When escalation already killed the group the
+		// model already holds it (a second Kill is not a lifecycle change).
 		if !r.life.group_killed {
 			life_apply(r, .Kill)
 		}
-		r.status, r.reaped_ok = reap_child(r.pid)
+	case .Reap:
 		life_apply(r, .Reap)
+	case .Reap_Failed, .Release_Lost:
+		// No status was consumed: a release, never a reap, and never a success.
+		life_apply(r, .Release)
 	}
-	close_fd(&r.out_rd)
+}
+
+// stop_exited records an exit that shutdown itself observed.
+@(private = "file")
+stop_exited :: proc(ctx: rawptr, info: process.Exit_Info) {
+	r := (^Run)(ctx)
+	if info.state == .Lost {
+		r.lost = true
+	}
+	mark_exited(r, info.state == .Exited && info.clean)
+}
+
+// cleanup_child releases every per-child resource and reaps the leader through
+// the one shared shutdown path. Foreground ownership is kept until the kernel
+// reports the exit; the stop is never retried after an uncertain result.
+cleanup_child :: proc(r: ^Run) {
+	h := r.h
+	known := process.Exit_State.Running
+	if r.lost {
+		known = .Lost
+	} else if r.exited {
+		known = .Exited
+	}
+	policy := process.Policy{grace_ms = h.limits.grace_ms, reap_ms = h.limits.reap_ms, clock = h.clock, clock_ctx = h.clock_ctx}
+	obs := process.Observer{ctx = r, event = stop_event, exited = stop_exited}
+	res := process.shutdown(&r.child, known, policy, obs)
+	r.reaped_ok = res.reaped
+	if res.lost || res.reap_failed {
+		// Recorded whatever the turn outcome is, so close can report it
+		// without replacing a primary error.
+		h.reap_fault = true
+	}
+	r.exit_code = res.code
+	r.exit_clean = res.clean
+	if res.overrun {
+		r.overrun = true
+	}
 }
 
 // decide turns the final state into the attempt outcome.
@@ -459,14 +413,13 @@ decide :: proc(r: ^Run) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
 		return fail(r, r.failure.kind, r.failure.code, r.failure.msg, unknown)
 	}
 	if !r.reaped_ok {
-		return fail(r, .Transport, ECHILD, "child status unavailable", unknown)
+		return fail(r, .Transport, process.ECHILD, "child status unavailable", unknown)
 	}
-	code, clean := decode_status(r.status)
-	if !clean {
-		return fail(r, .Process, code, "child exited abnormally", unknown)
+	if !r.exit_clean {
+		return fail(r, .Process, r.exit_code, "child exited abnormally", unknown)
 	}
 	if r.stdin_broken || !r.write_done {
-		return fail(r, .Transport, EPIPE, "child closed stdin early", unknown)
+		return fail(r, .Transport, process.EPIPE, "child closed stdin early", unknown)
 	}
 	if !r.result_seen {
 		return fail(r, .Protocol, P_MISSING_RESULT, "missing terminal result", unknown)
@@ -512,7 +465,7 @@ decide :: proc(r: ^Run) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
 	// text is left behind.
 	out_text := answer
 	if r.answer_src != .Result {
-		copy_s, ok := clone_str(answer, r.scratch)
+		copy_s, ok := agent.dup_string(answer, r.scratch)
 		if !ok {
 			return agent.Turn_Result{}, make_error(.OutOfMemory, 0, "")
 		}

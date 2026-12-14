@@ -8,7 +8,8 @@ package main
 // Each state's action input is only its `op` name; the expected observables
 // are read separately and compared field by field. The implementation state is
 // never written from expected values. --mutate-reaps shifts the expected reap
-// count by one on completed turns and must reject each named trace (replay self-test).
+// count after a release or a completed turn. Some traces end at release
+// to check that losing ownership cannot be followed by a reap.
 
 import "core:fmt"
 import "core:os"
@@ -72,10 +73,11 @@ matches :: proc(l: ^claude.Life, row: q.Row) -> bool {
 		return false
 	}
 	shift := 0
-	if mutate.reaps && l.done { shift = 1 }
+	if mutate.reaps && (l.done || l.unconsumed) { shift = 1 }
 	good := true
 	if !field_int(s, "spawns", l.spawns) { good = false }
 	if !field_int(s, "reaps", l.reaps, shift) { good = false }
+	if !field_int(s, "releases", l.releases) { good = false }
 	if !field_int(s, "closes", l.closes) { good = false }
 	if !field_int(s, "retries", l.retries) { good = false }
 	flags := [?]Bool_Field{
@@ -86,7 +88,7 @@ matches :: proc(l: ^claude.Life, row: q.Row) -> bool {
 		{"cancelled", l.cancelled}, {"failed", l.failed}, {"result_ok", l.result_ok},
 		{"known", l.known}, {"overrun", l.overrun}, {"done", l.done},
 		{"success", l.success}, {"retryable", l.retryable}, {"transient", l.transient},
-		{"granted", l.granted}, {"bad_retry", l.bad_retry},
+		{"granted", l.granted}, {"bad_retry", l.bad_retry}, {"unconsumed", l.unconsumed},
 	}
 	for f in flags {
 		if !field_bool(s, f.name, f.value) { good = false }

@@ -15,7 +15,8 @@
 module driver {
   type State = {
     phase: str,
-    spawns: int, reaps: int, closes: int, retries: int,
+    spawns: int, reaps: int, releases: int, closes: int, retries: int,
+    unconsumed: bool,
     stdin_open: bool, out_open: bool,
     exited: bool, clean: bool, group_killed: bool, termed: bool,
     written: bool, complete: bool, visible: bool,
@@ -30,7 +31,8 @@ module driver {
 
   val init_state: State = {
     phase: "Ready",
-    spawns: 0, reaps: 0, closes: 0, retries: 0,
+    spawns: 0, reaps: 0, releases: 0, closes: 0, retries: 0,
+    unconsumed: false,
     stdin_open: false, out_open: false,
     exited: false, clean: false, group_killed: false, termed: false,
     written: false, complete: false, visible: false,
@@ -45,7 +47,7 @@ module driver {
   var s: State
 
   // ---- shared helpers -------------------------------------------------------
-  pure def live(x: State): int = x.spawns - x.reaps
+  pure def live(x: State): int = x.spawns - x.reaps - x.releases
 
   pure def in_flight(x: State): bool =
     or { x.phase == "Spawned", x.phase == "Submitted", x.phase == "Streaming", x.phase == "Result_Pending" }
@@ -82,6 +84,9 @@ module driver {
   pure def g_close_pipes(x: State): bool = and { x.exited, or { x.stdin_open, x.out_open } }
   pure def g_reap(x: State): bool =
     and { live(x) == 1, x.exited, not(x.stdin_open), not(x.out_open), x.group_killed }
+  // Release without a status (failed waitpid or lost ownership): no kill needed.
+  pure def g_release(x: State): bool =
+    and { live(x) == 1, x.exited, not(x.stdin_open), not(x.out_open) }
   pure def g_finish(x: State): bool = and { x.phase == "Reaped", not(x.done) }
   pure def g_retry(x: State): bool =
     and { x.phase != "Closed", x.closes == 0, x.done, x.retryable, x.retries < MAX_RETRIES, not(x.cancelled) }
@@ -122,16 +127,19 @@ module driver {
   pure def e_exit(x: State, ok: bool): State = { ...x, exited: true, clean: ok }
   pure def e_close_pipes(x: State): State = { ...x, stdin_open: false, out_open: false }
   pure def e_reap(x: State): State = { ...x, reaps: x.reaps + 1, phase: "Reaped" }
+  pure def e_release(x: State): State =
+    { ...x, releases: x.releases + 1, unconsumed: true, phase: "Reaped" }
   pure def e_finish(x: State): State = {
     val ok = and {
       x.result_ok, x.complete, x.clean, x.exited, not(x.failed),
-      not(x.overrun), not(x.cancelled), not(x.denied)
+      not(x.overrun), not(x.cancelled), not(x.denied), not(x.unconsumed)
     }
     { ...x, done: true, success: ok, failed: not(ok),
       retryable: and { not(ok), x.transient, not(x.written), not(x.visible), not(x.cancelled), not(x.known) } }
   }
   pure def e_retry(x: State): State =
-    { ...init_state, spawns: x.spawns, reaps: x.reaps, closes: x.closes, retries: x.retries + 1,
+    { ...init_state, spawns: x.spawns, reaps: x.reaps, releases: x.releases, closes: x.closes,
+      retries: x.retries + 1,
       bad_retry: or { x.bad_retry, x.written, x.visible, x.cancelled, x.known } }
   pure def e_close(x: State): State = { ...x, closes: 1, retryable: false, phase: "Closed" }
 
@@ -157,6 +165,7 @@ module driver {
   action do_exit_bad = all { g_exit(s), s' = e_exit(s, false), op' = "exit_bad" }
   action do_close_pipes = all { g_close_pipes(s), s' = e_close_pipes(s), op' = "close_pipes" }
   action do_reap = all { g_reap(s), s' = e_reap(s), op' = "reap" }
+  action do_release = all { g_release(s), s' = e_release(s), op' = "release" }
   action do_finish = all { g_finish(s), s' = e_finish(s), op' = "finish" }
   action do_retry = all { g_retry(s), s' = e_retry(s), op' = "retry" }
   action do_close = all { g_close(s), s' = e_close(s), op' = "close" }
@@ -169,7 +178,7 @@ module driver {
       do_spawn, do_setup_fail, do_spawn_fail, do_write, do_submit_done, do_emit,
       do_result, do_provider_fail, do_deny, do_cancel, do_deadline, do_fault,
       do_term, do_kill, do_overrun, do_exit_ok, do_exit_bad, do_close_pipes,
-      do_reap, do_finish, do_retry, do_close
+      do_reap, do_release, do_finish, do_retry, do_close
     }
   }
 
@@ -178,7 +187,7 @@ module driver {
     g_spawn(x), g_setup_fail(x), g_spawn_fail(x), g_write(x), g_submit_done(x),
     g_emit(x), g_result(x), g_provider_fail(x), g_deny(x), g_cancel(x), g_stop(x),
     g_term(x), g_kill(x), g_overrun(x), g_exit(x), g_close_pipes(x), g_reap(x),
-    g_finish(x), g_retry(x), g_close(x)
+    g_release(x), g_finish(x), g_retry(x), g_close(x)
   }
 
   // Closed is absorbing: judged on the raw guards, independent of the
@@ -190,13 +199,15 @@ module driver {
   // request and a clean exit, no terminal ownership, one close.
   val safe: bool = and {
     closed_absorbing,
-    live(s) <= 1, live(s) >= 0, s.reaps <= s.spawns,
+    live(s) <= 1, live(s) >= 0, s.reaps + s.releases <= s.spawns,
     not(s.granted), not(s.bad_retry), s.closes <= 1,
     or { not(s.sealed), s.visible == s.vis_at_seal },
+    // A leader released without a status is never a success.
+    or { not(s.unconsumed), and { s.releases >= 1, not(s.success) } },
     or {
       not(s.success),
       and {
-        s.result_ok, s.complete, s.clean, s.exited, not(s.overrun),
+        s.result_ok, s.complete, s.clean, s.exited, not(s.overrun), not(s.unconsumed),
         not(s.cancelled), not(s.denied), or { s.phase == "Reaped", s.phase == "Closed" }
       }
     },
@@ -273,4 +284,26 @@ module driver {
     .then(do_term).then(do_kill).then(do_overrun).then(do_exit_bad)
     .then(do_close_pipes).then(do_reap).then(do_finish).then(do_close)
     .expect(and { s.overrun, not(s.success), s.reaps == 1, s.phase == "Closed", safe })
+
+  // Lost ownership after a clean result: released with no kill and no reap, so
+  // the clean outcome is never a success and no phantom kill or reap is counted.
+  run lost_release_run = init
+    .then(do_spawn).then(do_write).then(do_submit_done).then(do_result).then(do_exit_bad)
+    .then(do_close_pipes).then(do_release).then(do_finish).then(do_close)
+    .expect(and { not(s.success), s.unconsumed, s.releases == 1, s.reaps == 0,
+                  not(s.group_killed), s.phase == "Closed", safe })
+
+  // A failed waitpid after the residual kill: released, never a success, even
+  // with a validated result and a clean exit status observed earlier.
+  run failed_wait_run = init
+    .then(do_spawn).then(do_write).then(do_submit_done).then(do_result).then(do_exit_ok)
+    .then(do_kill).then(do_close_pipes).then(do_release).then(do_finish).then(do_close)
+    .expect(and { not(s.success), s.clean, s.unconsumed, s.releases == 1, s.reaps == 0,
+                  s.group_killed, s.phase == "Closed", safe })
+
+  // A release is final: no reap and no second release can follow it.
+  run release_is_final_run = init
+    .then(do_spawn).then(do_write).then(do_submit_done).then(do_result).then(do_exit_bad)
+    .then(do_close_pipes).then(do_release)
+    .expect(and { not(g_reap(s)), not(g_release(s)), live(s) == 0, safe })
 }

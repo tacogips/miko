@@ -1,4 +1,4 @@
-package claude
+package wire
 
 import "core:mem"
 import "core:strings"

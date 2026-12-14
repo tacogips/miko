@@ -15,6 +15,7 @@ import "core:sys/posix"
 import "core:testing"
 
 import "../agent"
+import "../process"
 
 foreign import itg_libc "system:c"
 
@@ -45,7 +46,7 @@ itg_root :: proc() -> string {
 @(private = "file")
 itg_dir :: proc(path: string) {
 	cpath, _ := strings.clone_to_cstring(path, context.temp_allocator)
-	c_mkdir(cpath, 0o755)
+	_ = process.make_dir(cpath) // an existing directory from an earlier run is fine
 }
 
 @(private = "file")
@@ -60,7 +61,7 @@ itg_fixture :: proc(t: ^testing.T, scenario: string) -> (f: Fix, ok: bool) {
 	base := strings.concatenate({root, "/.raven/claude-fixture-cwd"}, context.temp_allocator)
 	f.cwd = strings.concatenate({base, "/", scenario}, context.temp_allocator)
 	cexe, _ := strings.clone_to_cstring(f.exe, context.temp_allocator)
-	if c_access(cexe, X_OK) != 0 {
+	if !process.is_regular_executable(cexe) {
 		testing.expectf(t, false, "fixture missing: build it first (%s)", f.exe)
 		return f, false
 	}
@@ -381,7 +382,7 @@ integration_claude_resolves_in_path_order_and_only_through_absolute_components :
 	testing.expect_value(t, err.kind, agent.Error_Kind.Process)
 
 	// A component too long for the storage budget is refused before any copy.
-	long := strings.repeat("/a", ARG_ENV_BYTES_LIMIT, context.temp_allocator)
+	long := strings.repeat("/a", process.ARG_ENV_BYTES_LIMIT, context.temp_allocator)
 	_, err = resolve_claude(long, a)
 	testing.expect_value(t, err.kind, agent.Error_Kind.InvalidParams)
 }
@@ -439,9 +440,9 @@ integration_cancel_racing_a_denial_emits_one_denial_and_nothing_after :: proc(t:
 	arena: mem.Dynamic_Arena
 	mem.dynamic_arena_init(&arena)
 	defer mem.dynamic_arena_destroy(&arena)
-	started := now_real_ms()
+	started := process.now_ms()
 	out := agent.run_turn(driver(&opts), itg_config(f), agent.Turn_Input{prompt = "hello"}, agent.Event_Sink{ctx = &rc, emit = racer_emit}, cancel, mem.dynamic_arena_allocator(&arena))
-	elapsed := now_real_ms() - started
+	elapsed := process.now_ms() - started
 	// Whichever fault latched first wins, but the outcome is a failure with a
 	// single denial, no answer and no event after it.
 	testing.expect(t, out.err.kind == .UnsupportedCapability || out.err.kind == .Cancelled)

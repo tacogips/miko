@@ -10,6 +10,7 @@ import "core:strings"
 import "core:testing"
 
 import "../agent"
+import "../process"
 
 @(private = "file")
 repo_root :: proc() -> string {
@@ -38,14 +39,14 @@ fixture_setup :: proc(t: ^testing.T, scenario: string) -> (s: Setup, ok: bool) {
 	base := strings.concatenate({root, "/.raven/claude-fixture-cwd"}, context.temp_allocator)
 	s.cwd = strings.concatenate({base, "/", scenario}, context.temp_allocator)
 	cexe, _ := strings.clone_to_cstring(s.exe, context.temp_allocator)
-	if c_access(cexe, X_OK) != 0 {
+	if !process.is_regular_executable(cexe) {
 		testing.expectf(t, false, "fixture missing: build it first (%s)", s.exe)
 		return s, false
 	}
 	cbase, _ := strings.clone_to_cstring(base, context.temp_allocator)
 	ccwd, _ := strings.clone_to_cstring(s.cwd, context.temp_allocator)
-	c_mkdir(cbase, 0o755)
-	c_mkdir(ccwd, 0o755)
+	_ = process.make_dir(cbase) // an existing directory from an earlier run is fine
+	_ = process.make_dir(ccwd)
 	return s, true
 }
 
@@ -73,9 +74,9 @@ Result :: struct {
 run :: proc(r: ^Result, cfg: agent.Session_Config, input: agent.Turn_Input, opts: ^Options, cancel: agent.Cancel = {}) {
 	mem.dynamic_arena_init(&r.arena)
 	a := mem.dynamic_arena_allocator(&r.arena)
-	started := now_real_ms()
+	started := process.now_ms()
 	r.out = agent.run_turn(driver(opts), cfg, input, collector_sink(&r.events), cancel, a)
-	r.elapsed = now_real_ms() - started
+	r.elapsed = process.now_ms() - started
 }
 
 @(private = "file")
@@ -252,7 +253,7 @@ process_tool_and_control_requests_are_denied_and_child_stopped :: proc(t: ^testi
 process_deadline_escalates_even_when_term_is_ignored :: proc(t: ^testing.T) {
 	for scenario in ([?]string{"stall", "ignore_term"}) {
 		opts := Options{timeout_ms = 400, grace_ms = 200, reap_ms = 2_000}
-		r := expect_failure(t, scenario, .Transport, ETIMEDOUT, opts, unknown = true)
+		r := expect_failure(t, scenario, .Transport, process.ETIMEDOUT, opts, unknown = true)
 		if r != nil {
 			testing.expectf(t, r.elapsed >= 400 && r.elapsed < 5_000, "%s took %d ms", scenario, r.elapsed)
 			testing.expect_value(t, r.out.close_error.kind, agent.Error_Kind.None)
@@ -319,7 +320,7 @@ process_early_stdin_close_does_not_kill_the_host :: proc(t: ^testing.T) {
 	defer result_destroy(&r)
 	run(&r, config_for(s), agent.Turn_Input{prompt = string(big)}, &opts)
 	testing.expect_value(t, r.out.err.kind, agent.Error_Kind.Transport)
-	testing.expect_value(t, r.out.err.code, i64(EPIPE))
+	testing.expect_value(t, r.out.err.code, i64(process.EPIPE))
 	testing.expect_value(t, r.out.attempts, u32(1))
 }
 
@@ -413,6 +414,67 @@ patched_open :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 @(private = "file")
 patched_prompt :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink: agent.Event_Sink, cancel: agent.Cancel, scratch: mem.Allocator) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
 	return prompt_turn(handle, input, attempt, sink, cancel, scratch)
+}
+
+// A foreign owner consumes the leader's status right after launch and the
+// token is cancelled: the turn's primary error is Cancelled, shutdown finds
+// the identity lost (no signal, no wait) and the lost status is reported
+// separately through close, never replacing the primary error.
+@(private = "file")
+Steal :: struct {
+	cancel: bool,
+	pid:    i32,
+}
+
+@(private = "file")
+steal_spawn :: proc(ctx: rawptr, pid: i32) {
+	s := (^Steal)(ctx)
+	s.pid = pid
+	p := posix.pid_t(pid)
+	_ = posix.kill(p, .SIGKILL)
+	status: i32
+	_ = posix.waitpid(p, &status, {})
+	s.cancel = true
+}
+
+@(private = "file")
+Stolen :: struct {
+	inner: agent.Driver,
+	steal: ^Steal,
+}
+
+@(private = "file")
+stolen_open :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Cancel, scratch: mem.Allocator) -> (handle: rawptr, err: agent.Agent_Error) {
+	p := (^Stolen)(ctx)
+	h, e := p.inner.open(p.inner.ctx, config, cancel, scratch)
+	if e.kind == .None {
+		(^Handle)(h).spawn_hook = steal_spawn
+		(^Handle)(h).hook_ctx = p.steal
+	}
+	return h, e
+}
+
+@(test)
+process_lost_status_after_a_primary_error_is_reported_through_close :: proc(t: ^testing.T) {
+	s, ok := fixture_setup(t, "ignore_term")
+	if !ok { return }
+	opts := Options{timeout_ms = 20_000, grace_ms = 200, reap_ms = 2_000}
+	steal := Steal{}
+	p := Stolen{inner = driver(&opts), steal = &steal}
+	drv := agent.Driver{ctx = &p, open = stolen_open, prompt = patched_prompt, close = close_session, wait = nil}
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	a := mem.dynamic_arena_allocator(&arena)
+	col: Collector
+	defer collector_destroy(&col)
+	cancel := agent.Cancel{ctx = &steal, requested = proc(ctx: rawptr) -> bool { return (^Steal)(ctx).cancel }}
+	out := agent.run_turn(drv, config_for(s), agent.Turn_Input{prompt = "hello"}, collector_sink(&col), cancel, a)
+	testing.expect_value(t, out.err.kind, agent.Error_Kind.Cancelled)
+	testing.expect_value(t, out.close_error.kind, agent.Error_Kind.Transport)
+	testing.expect_value(t, out.close_error.code, i64(process.ECHILD))
+	// Nothing signaled or waited the pid after the loss, and nothing is left.
+	testing.expect(t, !process.probe_pid_alive(steal.pid))
 }
 
 @(test)

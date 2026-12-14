@@ -8,6 +8,7 @@ import "core:strings"
 import "core:unicode/utf8"
 
 import "../agent"
+import "../process"
 
 // The required executable profile. Tools are disabled, permissions are never
 // asked, MCP is empty and session persistence is off. Real CLI compatibility
@@ -194,10 +195,10 @@ argv_storage_bytes :: proc(exe_len, model_len: int) -> int {
 // model is appended only when nonempty.
 build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cstring, err: agent.Agent_Error) {
 	entries := argv_entries(model != "")
-	if entries + h.env_count > ARG_ENV_ENTRY_LIMIT {
+	if entries + h.env_count > process.ARG_ENV_ENTRY_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "too many arguments")
 	}
-	if argv_storage_bytes(len(string(h.exe)), len(model)) + h.env_bytes > ARG_ENV_BYTES_LIMIT {
+	if argv_storage_bytes(len(string(h.exe)), len(model)) + h.env_bytes > process.ARG_ENV_BYTES_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "arguments exceed the size limit")
 	}
 	vec, verr := make([]cstring, entries + 1, a)
@@ -208,7 +209,7 @@ build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cst
 	vec[n] = h.exe
 	n += 1
 	for arg in FIXED_ARGS {
-		cs, ok := to_cstr(arg, a)
+		cs, ok := process.to_cstr(arg, a)
 		if !ok {
 			return nil, make_error(.OutOfMemory, 0, "")
 		}
@@ -216,8 +217,8 @@ build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cst
 		n += 1
 	}
 	if model != "" {
-		flag, fok := to_cstr("--model", a)
-		value, vok := to_cstr(model, a)
+		flag, fok := process.to_cstr("--model", a)
+		value, vok := process.to_cstr(model, a)
 		if !fok || !vok {
 			return nil, make_error(.OutOfMemory, 0, "")
 		}

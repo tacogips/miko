@@ -1,0 +1,11 @@
+package main
+
+// check.py builds this consumer with exactly one driver in a clean tree.
+import "../agent"
+import driver "../selected"
+
+main :: proc() {
+	options: driver.Options
+	d: agent.Driver = driver.driver(&options)
+	assert(d.open != nil && d.prompt != nil && d.close != nil)
+}

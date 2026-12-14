@@ -1,4 +1,4 @@
-package claude
+package wire
 
 // Strict bounded JSON reader for one stdout frame. The frame is already
 // UTF-8 validated and length-capped by the caller. Limits: depth 64, 65536

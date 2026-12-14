@@ -31,7 +31,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude"]
+depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex"]
 
 [tasks."test:consumer"]
 run = '''
@@ -66,8 +66,8 @@ mkdir "$work/ok" "$work/ignore_term"
 odin build claude/tests/fixture -vet -out:"$work/fixture"
 ln "$work/fixture" "$work/linked"
 mv -f "$work/linked" .raven/claude-fixture
-odin test claude -vet -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/claude-tests"
 for mode in none speed; do
+  odin test claude -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/claude-tests"
   odin build tests/process -vet -o:"$mode" -out:"$work/consumer"
   python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/fixture" "$work/ok" "$work/ignore_term"
 done
@@ -92,7 +92,10 @@ run = [
   odin build claude/replay -vet -vet-packages:main -out:"$d/replay"
   quint test claude/driver.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
   set -- "$d"/*_run.itf.json
-  test "$#" -ge 10
+  test "$#" -ge 14
+  for name in reap_overrun lost_release failed_wait release_is_final; do
+    test -s "$d/${name}_run.itf.json"
+  done
   "$d/replay" "$@"
   for trace do
     code=0
@@ -104,3 +107,88 @@ run = [
   "RAVEN_RUNNER=claude/replay .raven/raven quint test claude/driver.qnt safe 100 60 12345",
   "quint run claude/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1",
 ]
+
+[tasks."verify:codex"]
+depends = ["build:raven"]
+run = '''
+set -eu
+work=$(mktemp -d .raven/codex.XXXXXXXX)
+.raven/raven lean prove codex/proofs/Codex.lean
+.raven/raven quint check codex/driver.qnt
+odin build codex/replay -vet -vet-packages:main -out:"$work/replay"
+quint test codex/driver.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$work/{test}.itf.json"
+set -- "$work"/*_run.itf.json
+test "$#" -ge 24
+"$work/replay" "$@"
+for flag in --mutate-reaps --mutate-correlation; do
+  status=0
+  "$work/replay" "$flag" "$@" > "$work/negative" 2>&1 || status=$?
+  test "$status" -eq 1
+  grep -q mismatch "$work/negative"
+done
+RAVEN_RUNNER=codex/replay .raven/raven quint test codex/driver.qnt safe 100 60 12345
+quint run codex/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+
+'''
+
+[tasks."test:codex"]
+run = '''
+set -eu
+mkdir -p .raven
+work=$(mktemp -d .raven/codex-process.XXXXXXXX)
+odin build codex/tests/fixture -vet -out:"$work/fixture"
+mv -f "$work/fixture" .raven/codex-fixture
+for mode in none speed; do
+  odin test codex -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/native"
+done
+'''
+
+[tasks."test:isolated"]
+description = "Build and run each provider without its sibling in the source tree"
+run = "python tests/isolated/check.py"
+
+[tasks."verify:packages"]
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+for pkg in agent process wire; do
+  python "$deps" "$pkg" --forbid claude --forbid codex
+done
+python "$deps" claude --require agent --require process --require wire --forbid codex
+python "$deps" codex --require agent --require process --require wire --forbid claude
+'''
+
+[tasks."test:neutral"]
+run = '''
+set -eu
+mkdir -p .raven
+work=$(mktemp -d .raven/neutral.XXXXXXXX)
+for pkg in process wire; do
+  for opt in none speed; do
+    odin test "$pkg" -vet -o:"$opt" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/$pkg-$opt"
+  done
+done
+'''
+
+[tasks."verify:stop-traces"]
+depends = ["build:raven"]
+run = '''
+set -eu
+d=$(mktemp -d .raven/stop.XXXXXXXX)
+.raven/raven lean prove process/proofs/Stop.lean
+.raven/raven quint check process/stop.qnt
+odin build process/replay -vet -vet-packages:main -out:"$d/replay"
+quint test process/stop.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+set -- "$d"/*_run.itf.json
+test "$#" -ge 9
+"$d/replay" "$@"
+for name in success term escalation overrun loss_after_term; do
+  trace="$d/${name}_run.itf.json"
+  code=0
+  "$d/replay" --mutate-signals "$trace" >"$trace.log" 2>&1 || code=$?
+  test "$code" -eq 1
+  grep -q '^mismatch signals expected ' "$trace.log"
+done
+RAVEN_RUNNER=process/replay .raven/raven quint test process/stop.qnt safe 100 60 12345
+quint run process/stop.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+'''

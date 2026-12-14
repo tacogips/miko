@@ -9,6 +9,8 @@ import "core:mem"
 import "core:unicode/utf8"
 
 import "../agent"
+import "../process"
+import "../wire"
 
 // Options bounds one driver. Zero fields select defaults. The caller keeps the
 // value immutable for the synchronous run; open snapshots it.
@@ -27,9 +29,6 @@ DEFAULT_FRAME_BYTES :: 1_048_576
 DEFAULT_TURN_BYTES :: 16_777_216
 MAX_TIME_MS :: 86_400_000
 MAX_TURN_LIMIT :: 67_108_864
-ARG_ENV_BYTES_LIMIT :: 128 * 1024
-ARG_ENV_ENTRY_LIMIT :: 256
-PATH_MAX_BYTES :: 1024 // Darwin PATH_MAX including the terminator
 
 Limits :: struct {
 	timeout_ms, grace_ms, reap_ms:       u64,
@@ -38,6 +37,7 @@ Limits :: struct {
 
 Clock_Proc :: #type proc(ctx: rawptr) -> u64
 Setup_Hook :: #type proc(ctx: rawptr, attempt: u32) -> c.int
+Spawn_Hook :: #type proc(ctx: rawptr, pid: c.int)
 
 // Handle is the private per-session state returned by open. It lives in the
 // turn scratch arena; close invalidates it. All child resources are released
@@ -51,11 +51,13 @@ Handle :: struct {
 	model:         string,
 	system_prompt: string,
 	closed, busy:  bool,
-	cleanup_fault: bool,
+	cleanup_fault: bool, // a reap budget expired (reported as CloseTimeout)
+	reap_fault:    bool, // a leader was released without a consumed status
 	// Test seams. Nil in production.
 	clock:      Clock_Proc,
 	clock_ctx:  rawptr,
 	setup_hook: Setup_Hook,
+	spawn_hook: Spawn_Hook, // runs right after a successful launch
 	hook_ctx:   rawptr,
 }
 
@@ -94,53 +96,10 @@ make_error :: proc(kind: agent.Error_Kind, code: i64, message: string, unknown :
 	return agent.Agent_Error{kind = kind, code = code, message = message, unknown_outcome = unknown, retryable = retryable}
 }
 
-has_nul :: proc(s: string) -> bool {
-	for i in 0 ..< len(s) {
-		if s[i] == 0 {
-			return true
-		}
-	}
-	return false
-}
-
-clone_str :: proc(s: string, a: mem.Allocator) -> (string, bool) {
-	if len(s) == 0 {
-		return "", true
-	}
-	buf, err := make([]u8, len(s), a)
-	if err != nil {
-		return "", false
-	}
-	copy(buf, s)
-	return string(buf), true
-}
-
-to_cstr :: proc(s: string, a: mem.Allocator) -> (cstring, bool) {
-	buf, err := make([]u8, len(s) + 1, a)
-	if err != nil {
-		return nil, false
-	}
-	copy(buf, s)
-	buf[len(s)] = 0
-	return cstring(raw_data(buf)), true
-}
-
+// valid_model selects the shared restricted-argument syntax; the model catalog
+// and the choice of what is allowed stay with this driver.
 valid_model :: proc(s: string) -> bool {
-	if len(s) < 1 || len(s) > 128 {
-		return false
-	}
-	for i in 0 ..< len(s) {
-		ch := s[i]
-		alnum := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
-		if i == 0 {
-			if !alnum {
-				return false
-			}
-		} else if !(alnum || ch == '.' || ch == '_' || ch == ':' || ch == '-') {
-			return false
-		}
-	}
-	return true
+	return process.restricted_arg(s, MODEL_MAX_BYTES, "._:-")
 }
 
 cancel_requested :: proc(c: agent.Cancel) -> bool {
@@ -151,7 +110,7 @@ now_of :: proc(h: ^Handle) -> u64 {
 	if h.clock != nil {
 		return h.clock(h.clock_ctx)
 	}
-	return now_real_ms()
+	return process.now_ms()
 }
 
 ENV_ALLOWED :: [?]string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"}
@@ -165,101 +124,54 @@ env_allowed :: proc(name: string) -> bool {
 	return false
 }
 
-// check_env validates one slice: unique, nonempty, '='-free names, NUL-free
-// UTF-8 values.
-check_env :: proc(entries: []agent.Env_Entry) -> agent.Agent_Error {
-	if len(entries) > ARG_ENV_ENTRY_LIMIT {
+// env_fault_error maps the neutral environment verdict to Claude's errors.
+env_fault_error :: proc(fault: process.Env_Fault) -> agent.Agent_Error {
+	switch fault {
+	case .None:
+		return agent.Agent_Error{}
+	case .Too_Many:
 		return make_error(.InvalidParams, 0, "too many environment entries")
+	case .Invalid:
+		return make_error(.InvalidParams, 0, "invalid environment entry")
+	case .Duplicate:
+		return make_error(.EnvConflict, 0, "duplicate environment name")
 	}
-	for e, i in entries {
-		if len(e.name) == 0 || has_nul(e.name) || has_nul(e.value) ||
-		   !utf8.valid_string(e.name) || !utf8.valid_string(e.value) {
-			return make_error(.InvalidParams, 0, "invalid environment entry")
-		}
-		for j in 0 ..< len(e.name) {
-			if e.name[j] == '=' {
-				return make_error(.InvalidParams, 0, "invalid environment entry")
-			}
-		}
-		for k in 0 ..< i {
-			if entries[k].name == e.name {
-				return make_error(.EnvConflict, 0, "duplicate environment name")
-			}
-		}
-	}
-	return agent.Agent_Error{}
+	return make_error(.Internal, 0, "invalid environment entry")
+}
+
+// check_env validates one layer: unique, nonempty, '='-free names, NUL-free
+// UTF-8 text.
+check_env :: proc(entries: []agent.Env_Entry) -> agent.Agent_Error {
+	return env_fault_error(process.check_env(entries))
 }
 
 // find_env looks up name, extra_env first.
 find_env :: proc(config: agent.Session_Config, name: string) -> (string, bool) {
-	for e in config.extra_env {
-		if e.name == name {
-			return e.value, true
-		}
-	}
-	for e in config.env {
-		if e.name == name {
-			return e.value, true
-		}
-	}
-	return "", false
+	return process.lookup_env(config.extra_env, config.env, name)
 }
 
-// next_path_component splits the next ':'-separated component off rest.
-@(private = "file")
-next_path_component :: proc(rest: ^string) -> (dir: string, more: bool) {
-	dir = rest^
-	for i in 0 ..< len(rest^) {
-		if rest^[i] == ':' {
-			dir = rest^[:i]
-			rest^ = rest^[i + 1:]
-			return dir, true
-		}
-	}
-	rest^ = ""
-	return dir, false
-}
+CLAUDE_NAME :: "claude"
 
-CLAUDE_SUFFIX :: "/claude"
-
-// resolve_claude searches PATH components in order. Every component is
-// validated first, with no allocation: an empty or relative component, or one
-// whose candidate could not fit the argument and environment storage budget
-// together with env_bytes, rejects the whole PATH with .InvalidParams, even
-// behind a usable earlier hit. Only regular, executable files match, so a
-// directory named claude is skipped. Each candidate is one exact allocation.
+// resolve_claude searches PATH for the claude executable. The argument vector
+// with the longest permitted model and env_bytes of environment storage must
+// fit the shared budget for every component, validated before the first hit.
+// Only regular, executable files match, so a directory named claude is skipped.
 resolve_claude :: proc(path: string, a: mem.Allocator, env_bytes := 0) -> (exe: cstring, err: agent.Agent_Error) {
-	rest := path
-	for {
-		dir, more := next_path_component(&rest)
-		if len(dir) == 0 || dir[0] != '/' {
-			return nil, make_error(.InvalidParams, 0, "PATH has an empty or relative component")
-		}
-		if argv_storage_bytes(len(dir) + len(CLAUDE_SUFFIX), MODEL_MAX_BYTES) + env_bytes > ARG_ENV_BYTES_LIMIT {
-			return nil, make_error(.InvalidParams, 0, "PATH component exceeds the size limit")
-		}
-		if !more {
-			break
-		}
+	overhead := argv_storage_bytes(0, MODEL_MAX_BYTES) + env_bytes
+	found, fault := process.find_executable(path, CLAUDE_NAME, overhead, process.ARG_ENV_BYTES_LIMIT, a)
+	switch fault {
+	case .None:
+		return found, agent.Agent_Error{}
+	case .Bad_Component:
+		return nil, make_error(.InvalidParams, 0, "PATH has an empty or relative component")
+	case .Too_Large:
+		return nil, make_error(.InvalidParams, 0, "PATH component exceeds the size limit")
+	case .Out_Of_Memory:
+		return nil, make_error(.OutOfMemory, 0, "")
+	case .Not_Found:
+		return nil, make_error(.Process, process.ENOENT, "claude executable not found")
 	}
-	rest = path
-	for {
-		dir, more := next_path_component(&rest)
-		buf, berr := make([]u8, len(dir) + len(CLAUDE_SUFFIX) + 1, a)
-		if berr != nil {
-			return nil, make_error(.OutOfMemory, 0, "")
-		}
-		copy(buf, dir)
-		copy(buf[len(dir):], CLAUDE_SUFFIX)
-		cs := cstring(raw_data(buf))
-		if kind, found := file_type(cs); found && kind == S_IFREG && c_access(cs, X_OK) == 0 {
-			return cs, agent.Agent_Error{}
-		}
-		if !more {
-			break
-		}
-	}
-	return nil, make_error(.Process, ENOENT, "claude executable not found")
+	return nil, make_error(.Internal, 0, "PATH search failed")
 }
 
 // --- driver callbacks ----------------------------------------------------
@@ -290,8 +202,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	if !utf8.valid_string(config.system_prompt) {
 		return nil, make_error(.InvalidParams, 0, "invalid system prompt")
 	}
-	if len(config.working_dir) == 0 || config.working_dir[0] != '/' || has_nul(config.working_dir) ||
-	   !utf8.valid_string(config.working_dir) {
+	if len(config.working_dir) == 0 || config.working_dir[0] != '/' || !process.valid_text(config.working_dir) {
 		return nil, make_error(.InvalidParams, 0, "working directory must be absolute")
 	}
 	if len(config.env) == 0 {
@@ -312,7 +223,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	// Lengths that no later stage could accept are refused before anything is
 	// copied: a path beyond PATH_MAX cannot be a directory, and instructions
 	// of at least the frame limit can never fit a request.
-	if len(config.working_dir) >= PATH_MAX_BYTES {
+	if len(config.working_dir) >= process.PATH_MAX_BYTES {
 		return nil, make_error(.InvalidParams, 0, "working directory path too long")
 	}
 	if u64(len(config.system_prompt)) >= limits.max_frame_bytes {
@@ -324,29 +235,23 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	// wins. The environment storage includes its NULL terminator, and the
 	// argument vector is budgeted with the longest permitted model so a later
 	// per-turn model override can never push the session over the limit.
-	names: [len(ENV_ALLOWED)]string
-	values: [len(ENV_ALLOWED)]string
-	count := 0
-	env_total := size_of(cstring) // envp terminator
-	for name in ENV_ALLOWED {
-		value, present := find_env(config, name)
-		if present {
-			names[count] = name
-			values[count] = value
-			count += 1
-			env_total += len(name) + 1 + len(value) + 1 + size_of(cstring)
-		}
+	allowed := ENV_ALLOWED
+	plan, plan_ok := process.plan_env(allowed[:], config.extra_env, config.env)
+	if !plan_ok {
+		return nil, make_error(.Internal, 0, "environment selection failed")
 	}
-	if argv_entries(true) + count > ARG_ENV_ENTRY_LIMIT {
+	count := plan.count
+	env_total := plan.bytes
+	if argv_entries(true) + count > process.ARG_ENV_ENTRY_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "too many arguments")
 	}
-	if env_total > ARG_ENV_BYTES_LIMIT {
+	if env_total > process.ARG_ENV_BYTES_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "environment exceeds the size limit")
 	}
 
 	// Executable.
 	exe: cstring
-	if config.executable == "" || config.executable == "claude" {
+	if config.executable == "" || config.executable == CLAUDE_NAME {
 		path, found := find_env(config, "PATH")
 		if !found {
 			return nil, make_error(.EnvNotProvided, 0, "PATH required to resolve claude")
@@ -357,55 +262,50 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		}
 		exe = resolved
 	} else {
-		if config.executable[0] != '/' || has_nul(config.executable) || !utf8.valid_string(config.executable) {
+		if config.executable[0] != '/' || !process.valid_text(config.executable) {
 			return nil, make_error(.InvalidParams, 0, "executable must be absolute or claude")
 		}
-		if argv_storage_bytes(len(config.executable), MODEL_MAX_BYTES) + env_total > ARG_ENV_BYTES_LIMIT {
+		if argv_storage_bytes(len(config.executable), MODEL_MAX_BYTES) + env_total > process.ARG_ENV_BYTES_LIMIT {
 			return nil, make_error(.InvalidParams, 0, "executable exceeds the size limit")
 		}
-		cs, ok := to_cstr(config.executable, scratch)
+		cs, ok := process.to_cstr(config.executable, scratch)
 		if !ok {
 			return nil, make_error(.OutOfMemory, 0, "")
 		}
 		exe = cs
 	}
-	cwd, cwd_ok := to_cstr(config.working_dir, scratch)
+	cwd, cwd_ok := process.to_cstr(config.working_dir, scratch)
 	if !cwd_ok {
 		return nil, make_error(.OutOfMemory, 0, "")
 	}
-	if kind, found := file_type(cwd); !found || kind != S_IFDIR || c_access(cwd, X_OK) != 0 {
+	if !process.is_searchable_dir(cwd) {
 		return nil, make_error(.InvalidParams, 0, "working directory unavailable")
 	}
 
-	// Child environment: one exact allocation per name=value entry.
-	envp_buf, env_alloc_err := make([]cstring, count + 1, scratch)
-	if env_alloc_err != nil {
+	// Child environment: one exact allocation per name=value entry. A failed
+	// build wipes what it copied.
+	envp, envp_ok := process.build_envp(&plan, scratch)
+	if !envp_ok {
 		return nil, make_error(.OutOfMemory, 0, "")
-	}
-	for i in 0 ..< count {
-		entry, entry_err := make([]u8, len(names[i]) + 1 + len(values[i]) + 1, scratch)
-		if entry_err != nil {
-			return nil, make_error(.OutOfMemory, 0, "")
-		}
-		copy(entry, names[i])
-		entry[len(names[i])] = '='
-		copy(entry[len(names[i]) + 1:], values[i])
-		envp_buf[i] = cstring(raw_data(entry))
 	}
 
 	h, h_err := new(Handle, scratch)
 	if h_err != nil {
+		process.wipe_envp(envp)
 		return nil, make_error(.OutOfMemory, 0, "")
 	}
-	model, m_ok := clone_str(config.model, scratch)
-	sys, s_ok := clone_str(config.system_prompt, scratch)
+	model, m_ok := agent.dup_string(config.model, scratch)
+	sys, s_ok := agent.dup_string(config.system_prompt, scratch)
 	if !m_ok || !s_ok {
+		wire.wipe_string(model)
+		wire.wipe_string(sys)
+		process.wipe_envp(envp)
 		return nil, make_error(.OutOfMemory, 0, "")
 	}
 	h.limits = limits
 	h.exe = exe
 	h.cwd = cwd
-	h.envp = raw_data(envp_buf)
+	h.envp = envp
 	h.env_count = count
 	h.env_bytes = env_total
 	h.model = model
@@ -421,10 +321,16 @@ close_session :: proc(handle: rawptr, scratch: mem.Allocator) -> agent.Agent_Err
 	h.closed = true
 	// The instructions block is caller data: wipe it, and drop the reference
 	// so a stale handle can never encode it again.
-	wipe_string(h.system_prompt)
+	wire.wipe_string(h.system_prompt)
 	h.system_prompt = ""
+	process.wipe_envp(h.envp)
+	h.envp = nil
 	if h.cleanup_fault {
 		return make_error(.CloseTimeout, 0, "child reap exceeded its budget")
+	}
+	if h.reap_fault {
+		// The status was lost or could not be consumed: never a clean close.
+		return make_error(.Transport, process.ECHILD, "child status unavailable")
 	}
 	return agent.Agent_Error{}
 }

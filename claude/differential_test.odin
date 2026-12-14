@@ -10,6 +10,7 @@ import "core:strings"
 import "core:testing"
 
 import "../agent"
+import "../wire"
 
 // --- harness (same shape as the one in frames_test.odin, owned by this file) ---
 
@@ -32,8 +33,8 @@ dcase_init :: proc(d: ^DCase, frame_cap, turn_cap: u64) {
 	r.frame = make([dynamic]u8, 0, 64, a)
 	r.text = make([dynamic]u8, 0, 0, a)
 	r.snap = make([dynamic]u8, 0, 0, a)
-	wipe_arena_init(&r.arena, a)
-	r.arena_alloc = wipe_arena_allocator(&r.arena)
+	wire.wipe_arena_init(&r.arena, a)
+	r.arena_alloc = wire.wipe_arena_allocator(&r.arena)
 	life_apply(r, .Init)
 	life_apply(r, .Spawn)
 	life_apply(r, .Write)
@@ -177,67 +178,8 @@ differential_unicode_text_survives_every_split :: proc(t: ^testing.T) {
 	testing.expect_value(t, ref.run.answer_src, Answer_Src.Result)
 }
 
-// --- byte accounting vs a naive byte-at-a-time model ------------------------------
-
-// naive_stream_ok replays the stream one byte at a time: every payload byte
-// charges frame and turn, the LF charges the turn only and resets the frame.
-@(private = "file")
-naive_stream_ok :: proc(data: []u8, fcap, tcap: u64) -> (ok: bool, frame, turn: u64) {
-	for b in data {
-		if b == '\n' {
-			if turn + 1 > tcap { return false, frame, turn }
-			turn += 1
-			frame = 0
-		} else {
-			if frame + 1 > fcap || turn + 1 > tcap { return false, frame, turn }
-			frame += 1
-			turn += 1
-		}
-	}
-	return true, frame, turn
-}
-
-@(test)
-differential_take_bytes_matches_naive_model :: proc(t: ^testing.T) {
-	state: u64 = 0x9E3779B97F4A7C15
-	for _ in 0 ..< 4000 {
-		state ~= state << 13
-		state ~= state >> 7
-		state ~= state << 17
-		fcap := state % 8 + 1
-		tcap := fcap + (state >> 8) % 40
-		n := int((state >> 20) % 41)
-		data := make([]u8, n, context.temp_allocator)
-		bits := state >> 24
-		for i in 0 ..< n {
-			// Weighted toward newlines so frames reset often.
-			data[i] = (bits >> u64(i % 40)) & 3 == 0 ? '\n' : 'a'
-		}
-		want_ok, want_frame, want_turn := naive_stream_ok(data, fcap, tcap)
-
-		// Segment exactly like feed: payload up to the next LF, LF included.
-		c := Stream_Counters{}
-		got_ok := true
-		i := 0
-		for i < len(data) && got_ok {
-			seg := len(data) - i
-			lf := false
-			for k in i ..< len(data) {
-				if data[k] == '\n' {
-					seg = k - i
-					lf = true
-					break
-				}
-			}
-			got_ok = take_bytes(&c, u64(seg), lf, fcap, tcap)
-			i += seg + (lf ? 1 : 0)
-		}
-		testing.expectf(t, got_ok == want_ok, "fcap %d tcap %d data %q: got %v want %v", fcap, tcap, string(data), got_ok, want_ok)
-		if want_ok && got_ok {
-			testing.expectf(t, c.frame == want_frame && c.turn == want_turn, "counters %d/%d want %d/%d", c.frame, c.turn, want_frame, want_turn)
-		}
-	}
-}
+// The byte-accounting and parser differentials moved to wire/differential_test.odin
+// and the clock oracle to process/clock_test.odin.
 
 // --- arithmetic vs a u128 oracle ---------------------------------------------------
 
@@ -257,48 +199,6 @@ differential_checked_arithmetic_matches_u128 :: proc(t: ^testing.T) {
 				want3 := u128(a) + u128(b) + u128(c)
 				testing.expectf(t, ok3 == (want3 <= u128(max(u64))), "add3 %d %d %d", a, b, c)
 				if ok3 { testing.expectf(t, u128(s3) == want3, "sum3 %d %d %d", a, b, c) }
-			}
-			// remaining_ms is saturating subtraction.
-			r := remaining_ms(a, b)
-			testing.expectf(t, u128(r) == (u128(a) > u128(b) ? u128(a) - u128(b) : 0), "remaining %d %d", a, b)
-			// accept_count on every (used <= cap) pair.
-			if a <= b {
-				for n in EDGE_VALUES {
-					nu, nok := accept_count(a, n, b)
-					fits := u128(a) + u128(n) <= u128(b)
-					testing.expectf(t, nok == fits, "accept %d %d %d", a, n, b)
-					if fits { testing.expect(t, u128(nu) == u128(a) + u128(n)) } else { testing.expect(t, nu == a) }
-				}
-			}
-		}
-	}
-}
-
-@(test)
-differential_take_bytes_matches_u128_oracle_at_extremes :: proc(t: ^testing.T) {
-	for fcap in EDGE_VALUES {
-		for tcap in EDGE_VALUES {
-			for f0 in ([?]u64{0, 1}) {
-				for t0 in ([?]u64{0, 1}) {
-					if f0 > fcap || t0 > tcap { continue }
-					for n in EDGE_VALUES {
-						for lf in ([?]bool{false, true}) {
-							c := Stream_Counters{f0, t0}
-							ok := take_bytes(&c, n, lf, fcap, tcap)
-							lf_cost: u128 = 0
-							if lf { lf_cost = 1 }
-							turn_need := u128(t0) + u128(n) + lf_cost
-							want := u128(f0) + u128(n) <= u128(fcap) && turn_need <= u128(tcap)
-							testing.expectf(t, ok == want, "f0 %d t0 %d n %d lf %v fcap %d tcap %d", f0, t0, n, lf, fcap, tcap)
-							if ok {
-								testing.expect(t, u128(c.turn) == turn_need)
-								testing.expect(t, lf ? c.frame == 0 : u128(c.frame) == u128(f0) + u128(n))
-							} else {
-								testing.expect(t, c.frame == f0 && c.turn == t0) // rejection preserves counters
-							}
-						}
-					}
-				}
 			}
 		}
 	}
@@ -371,24 +271,5 @@ differential_request_encoding_matches_core_json_decoder :: proc(t: ^testing.T) {
 			testing.expect_value(t, last.type, "text")
 			testing.expect_value(t, last.text, prompt)
 		}
-	}
-}
-
-@(test)
-differential_json_parser_matches_core_marshal :: proc(t: ^testing.T) {
-	arena: mem.Dynamic_Arena
-	mem.dynamic_arena_init(&arena)
-	defer mem.dynamic_arena_destroy(&arena)
-	a := mem.dynamic_arena_allocator(&arena)
-
-	for s in TRICKY_TEXT {
-		enc, merr := json.marshal(s, {}, a)
-		testing.expect(t, merr == nil)
-		doc := strings.concatenate({`{"k":`, string(enc), `}`}, a)
-		v, fail := json_parse(doc, a)
-		testing.expectf(t, fail == .None, "rejected %q", doc)
-		got, present, ok := json_string(v, "k")
-		testing.expect(t, present && ok)
-		testing.expect_value(t, got, s)
 	}
 }

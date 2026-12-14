@@ -38,7 +38,8 @@ Life_Op :: enum u8 {
 	Exit_Ok,
 	Exit_Bad,
 	Close_Pipes,
-	Reap,
+	Reap, // waitpid returned the status
+	Release, // the leader was released without a status: waitpid failed or ownership was lost
 	Finish,
 	Retry,
 	Close,
@@ -46,7 +47,8 @@ Life_Op :: enum u8 {
 
 Life :: struct {
 	phase:                                  Phase,
-	spawns, reaps, closes, retries:         int,
+	spawns, reaps, releases, closes, retries: int,
+	unconsumed:                             bool, // this attempt's leader was released without a status
 	stdin_open, out_open:                   bool,
 	exited, clean, group_killed, termed:    bool,
 	written, complete, visible:             bool,
@@ -79,6 +81,7 @@ life_op_name :: proc(op: Life_Op) -> string {
 	case .Exit_Bad:      return "exit_bad"
 	case .Close_Pipes:   return "close_pipes"
 	case .Reap:          return "reap"
+	case .Release:       return "release"
 	case .Finish:        return "finish"
 	case .Retry:         return "retry"
 	case .Close:         return "close"
@@ -111,7 +114,7 @@ phase_name :: proc(p: Phase) -> string {
 }
 
 life_live :: proc(l: ^Life) -> int {
-	return l.spawns - l.reaps
+	return l.spawns - l.reaps - l.releases
 }
 
 // life_child_phase: a child exists and no stop has begun.
@@ -284,10 +287,19 @@ life_step :: proc(l: ^Life, op: Life_Op) -> bool {
 		l.phase = .Reaped
 		return true
 
+	case .Release:
+		// No kill is required: a lost leader is never signaled. Never both a
+		// reap and a release for one child (life_live is 1 only once).
+		if life_live(l) != 1 || !l.exited || l.stdin_open || l.out_open { return false }
+		l.releases += 1
+		l.unconsumed = true
+		l.phase = .Reaped
+		return true
+
 	case .Finish:
 		if l.phase != .Reaped || l.done { return false }
 		ok := l.result_ok && l.complete && l.clean && l.exited && !l.failed &&
-		      !l.overrun && !l.cancelled && !l.denied
+		      !l.overrun && !l.cancelled && !l.denied && !l.unconsumed
 		l.done = true
 		l.success = ok
 		l.failed = !ok
@@ -298,10 +310,10 @@ life_step :: proc(l: ^Life, op: Life_Op) -> bool {
 		if l.phase == .Closed || l.closes != 0 { return false }
 		if !l.done || !l.retryable || l.retries >= LIFE_MAX_RETRIES || l.cancelled { return false }
 		unsafe := l.written || l.visible || l.cancelled || l.known
-		spawns, reaps, closes, retries := l.spawns, l.reaps, l.closes, l.retries
+		spawns, reaps, releases, closes, retries := l.spawns, l.reaps, l.releases, l.closes, l.retries
 		bad := l.bad_retry || unsafe
 		l^ = Life{}
-		l.spawns, l.reaps, l.closes, l.retries = spawns, reaps, closes, retries + 1
+		l.spawns, l.reaps, l.releases, l.closes, l.retries = spawns, reaps, releases, closes, retries + 1
 		l.bad_retry = bad
 		return true
 
@@ -318,11 +330,12 @@ life_step :: proc(l: ^Life, op: Life_Op) -> bool {
 
 // life_safe is the Odin counterpart of the Quint `safe` invariant.
 life_safe :: proc(l: ^Life) -> bool {
-	if life_live(l) > 1 || life_live(l) < 0 || l.reaps > l.spawns { return false }
+	if life_live(l) > 1 || life_live(l) < 0 || l.reaps + l.releases > l.spawns { return false }
 	if l.granted || l.bad_retry || l.closes > 1 { return false }
 	if l.sealed && l.visible != l.vis_at_seal { return false }
+	if l.unconsumed && (l.releases == 0 || l.success) { return false }
 	if l.success {
-		if !(l.result_ok && l.complete && l.clean && l.exited && !l.overrun &&
+		if !(l.result_ok && l.complete && l.clean && l.exited && !l.overrun && !l.unconsumed &&
 		     !l.cancelled && !l.denied && (l.phase == .Reaped || l.phase == .Closed)) {
 			return false
 		}

@@ -57,7 +57,7 @@ boundary_turn_cap_counts_every_delimiter :: proc(t: ^testing.T) {
 		defer dcase_destroy(&d)
 		feed_string(&d, two)
 		testing.expect(t, !d.run.failed)
-		testing.expect_value(t, d.run.counters.turn, total)
+		testing.expect_value(t, d.run.counters.total, total)
 	}
 	{
 		d: DCase
@@ -67,7 +67,7 @@ boundary_turn_cap_counts_every_delimiter :: proc(t: ^testing.T) {
 		testing.expect(t, d.run.failed)
 		testing.expect_value(t, d.run.failure.code, i64(P_TURN_LIMIT))
 		// The first line fit, so exactly one frame was consumed.
-		testing.expect_value(t, d.run.counters.turn, u64(len(KEEP) + 1))
+		testing.expect_value(t, d.run.counters.total, u64(len(KEEP) + 1))
 	}
 	{
 		// The turn cap can bite on the delimiter alone.

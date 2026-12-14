@@ -1,4 +1,4 @@
--- Arithmetic obligations for the Claude Code driver (claude/bounds.odin).
+-- Arithmetic obligations for the Claude Code driver (wire/bounds.odin, process/clock.odin, claude/bounds.odin).
 --
 -- Scope: natural-number arithmetic for the bounded stdout reader, the checked
 -- three-term token sum and saturating time. Nothing here speaks for Odin
@@ -8,7 +8,7 @@
 
 namespace Claude
 
-/-- `accept_count` exactly as in `bounds.odin`: the guard is
+/-- `accept_count` exactly as in `wire/bounds.odin`: the guard is
 `used ≤ cap ∧ n ≤ cap - used`, so a counter already over its cap rejects even
 a zero-size step. -/
 def acceptCount (used n cap : Nat) : Option Nat :=
@@ -147,7 +147,71 @@ theorem add3_none (a b c : Nat) (h : ¬ a + b + c < 18446744073709551616) :
   · unfold add3 addChecked
     simp [h1]
 
--- Boundary vectors mirrored by claude/bounds_test.odin.
+-- Child ownership of the lifecycle (claude/life.odin `spawns`, `reaps`,
+-- `releases`, `unconsumed`, `success`). A leader ends in exactly one of: a reap
+-- (waitpid returned the status) or a release (waitpid failed or ownership was
+-- lost, so no status was consumed). A release is never a success and is never
+-- followed by a reap, so a lost or failed wait cannot be reported as clean.
+
+structure Own where
+  spawns : Nat
+  reaps : Nat
+  releases : Nat
+  unconsumed : Bool
+  success : Bool
+
+def ownLive (o : Own) : Nat := o.spawns - o.reaps - o.releases
+
+inductive OStep : Own → Own → Prop where
+  | spawn (o : Own) : o.spawns = o.reaps + o.releases → o.success = false →
+      OStep o { o with spawns := o.spawns + 1 }
+  | reap (o : Own) : o.spawns = o.reaps + o.releases + 1 → o.success = false →
+      OStep o { o with reaps := o.reaps + 1 }
+  | release (o : Own) : o.spawns = o.reaps + o.releases + 1 → o.success = false →
+      OStep o { o with releases := o.releases + 1, unconsumed := true }
+  | finish (o : Own) : o.success = false →
+      OStep o { o with success := !o.unconsumed }
+
+inductive OReach : Own → Prop where
+  | init : OReach { spawns := 0, reaps := 0, releases := 0, unconsumed := false, success := false }
+  | step {o p : Own} : OReach o → OStep o p → OReach p
+
+def OInv (o : Own) : Prop :=
+  o.reaps + o.releases ≤ o.spawns ∧ o.spawns ≤ o.reaps + o.releases + 1 ∧
+  (o.unconsumed = true → 1 ≤ o.releases) ∧ (o.success = true → o.unconsumed = false)
+
+theorem o_inv_step {o p : Own} (h : OInv o) (st : OStep o p) : OInv p := by
+  obtain ⟨a, b, c, d⟩ := h
+  cases st <;> simp_all [OInv] <;> omega
+
+theorem o_inv_reach {o : Own} (h : OReach o) : OInv o := by
+  induction h with
+  | init => simp [OInv]
+  | step _ st ih => exact o_inv_step ih st
+
+/-- At most one live child, and a release or reap never exceeds the spawns. -/
+theorem own_live_le_one {o : Own} (h : OReach o) : ownLive o ≤ 1 := by
+  obtain ⟨a, b, _, _⟩ := o_inv_reach h
+  unfold ownLive
+  omega
+
+/-- A leader released without a status is never reported as a success. -/
+theorem release_never_success {o : Own} (h : OReach o) (hu : o.unconsumed = true) :
+    o.success = false := by
+  obtain ⟨_, _, _, d⟩ := o_inv_reach h
+  cases hs : o.success
+  · rfl
+  · have := d hs
+    simp_all
+
+/-- A reap or a release needs exactly one live leader, so after a release no
+reap can follow for the same child. -/
+theorem reap_or_release_needs_live {o p : Own} (st : OStep o p)
+    (hw : p.reaps ≠ o.reaps ∨ p.releases ≠ o.releases) : ownLive o = 1 := by
+  unfold ownLive
+  cases st <;> simp_all <;> omega
+
+-- Boundary vectors mirrored by wire/bounds_test.odin and claude/bounds_test.odin.
 example : acceptCount 0 0 0 = some 0 := by decide
 example : acceptCount 3 2 5 = some 5 := by decide
 example : acceptCount 3 3 5 = none := by decide

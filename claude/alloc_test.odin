@@ -10,6 +10,7 @@ import "core:mem"
 import "core:testing"
 
 import "../agent"
+import "../wire"
 
 @(private = "file")
 Fail_Alloc :: struct {
@@ -74,8 +75,8 @@ acase_init :: proc(c: ^ACase, fail_at: int) {
 	r.frame = make([dynamic]u8, 0, 0, fa)
 	r.text = make([dynamic]u8, 0, 0, fa)
 	r.snap = make([dynamic]u8, 0, 0, fa)
-	wipe_arena_init(&r.arena, fa)
-	r.arena_alloc = wipe_arena_allocator(&r.arena)
+	wire.wipe_arena_init(&r.arena, fa)
+	r.arena_alloc = wire.wipe_arena_allocator(&r.arena)
 	life_apply(r, .Init)
 	life_apply(r, .Spawn)
 	life_apply(r, .Write)
