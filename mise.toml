@@ -31,4 +31,15 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["test:reference", "build:raven"]
+depends = ["test:consumer", "build:raven"]
+
+[tasks."test:consumer"]
+run = '''
+set -eu
+mkdir -p .raven
+for mode in none speed; do
+  odin build tests/consumer -vet -o:"$mode" -out:".raven/catalog-$mode"
+  ".raven/catalog-$mode" >".raven/catalog-$mode.tsv"
+done
+cmp .raven/catalog-none.tsv .raven/catalog-speed.tsv
+'''

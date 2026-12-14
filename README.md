@@ -1,8 +1,8 @@
 # Miko
 
-A native Odin AI agent library for Bukko. The compatibility baseline is
+A native Odin AI agent library for Bukko. Design references include
 [Noko AI Agents](https://github.com/tacogips/noko/tree/3c7ee3803cbf1a57c79f0bdfd16bedb5c5fa20e7/crates/ai-agents/noko-ai-agents),
-protocol 1.0. The initial catalog fixture covers all 14 vendors. Catalog
+and the Riela AgentGateway adapter. Miko may break legacy interfaces. The initial catalog fixture covers all 14 vendors. Catalog
 membership does not imply an implemented live provider.
 
 ## Development
@@ -18,3 +18,17 @@ The reference generator is test-only. No provider credentials are needed.
 Bukko owns OCR, document access and the user's decision to request AI.
 Miko must receive only the content selected for a turn. Automatic OCR and
 deterministic knowledge extraction must work offline.
+
+
+## Turn ownership
+
+Use a typed driver for each backend. Keep model discovery separate from
+availability. The caller owns cancellation and the output sink. The driver
+must stop and join local work before close returns. Do not replay an
+uncertain request or a turn that has already emitted user-visible output.
+Treat a prompt acknowledgement and terminal completion as separate events
+when a provider uses that distinction. See Riela's `GatewayTurnLifetime`
+and `AgentGatewayACPV2Turn` for the two lifecycle cases.
+
+The Rust fixture is a historical comparison. Adding a backend or changing
+a policy does not require retaining an obsolete alias or legacy behavior.
