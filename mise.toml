@@ -1,12 +1,19 @@
 [tools]
 python = "3.13.18"
 odin = "dev-2026-12"
-node = "24.22.1"
 java = "temurin-21.0.13.1+2.0.LTS"
-"npm:@informalsystems/quint" = "0.35.0"
 
-[settings]
-npm.package_manager = "npm"
+[tools."github:quint-co/quint"]
+version = "0.35.0"
+format = "raw"
+bin = "quint"
+
+[tools."github:quint-co/quint".platforms]
+macos-x64 = { asset_pattern = "quint-macos-amd64" }
+macos-arm64 = { asset_pattern = "quint-macos-arm64" }
+linux-x64 = { asset_pattern = "quint-linux-amd64" }
+linux-arm64 = { asset_pattern = "quint-linux-arm64" }
+windows-x64 = { asset_pattern = "quint-pc-amd64.exe", bin = "quint.exe" }
 [tools."github:leanprover/lean4"]
 version = "4.36.0"
 strip_components = 1
@@ -77,9 +84,9 @@ done
 depends = ["build:raven"]
 run = [
   ".raven/raven quint check agent/agent.qnt",
-  "quint test agent/agent.qnt --match '_run$' --backend typescript --seed=12345",
+  "quint test agent/agent.qnt --match '_run$' --backend rust --seed=12345",
   "RAVEN_RUNNER=agent/replay .raven/raven quint test agent/agent.qnt safe 100 60 12345",
-  "quint run agent/agent.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1",
+  "quint run agent/agent.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1",
 ]
 
 [tasks."verify:claude"]
@@ -90,7 +97,7 @@ run = [
   '''set -eu
   d=$(mktemp -d .raven/driver.XXXXXXXX)
   odin build claude/replay -vet -vet-packages:main -out:"$d/replay"
-  quint test claude/driver.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+  quint test claude/driver.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
   set -- "$d"/*_run.itf.json
   test "$#" -ge 14
   for name in reap_overrun lost_release failed_wait release_is_final; do
@@ -105,7 +112,7 @@ run = [
   done
   ''',
   "RAVEN_RUNNER=claude/replay .raven/raven quint test claude/driver.qnt safe 100 60 12345",
-  "quint run claude/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1",
+  "quint run claude/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1",
 ]
 
 [tasks."verify:codex"]
@@ -116,7 +123,7 @@ work=$(mktemp -d .raven/codex.XXXXXXXX)
 .raven/raven lean prove codex/proofs/Codex.lean
 .raven/raven quint check codex/driver.qnt
 odin build codex/replay -vet -vet-packages:main -out:"$work/replay"
-quint test codex/driver.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$work/{test}.itf.json"
+quint test codex/driver.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$work/{test}.itf.json"
 set -- "$work"/*_run.itf.json
 test "$#" -ge 24
 "$work/replay" "$@"
@@ -127,7 +134,7 @@ for flag in --mutate-reaps --mutate-correlation; do
   grep -q mismatch "$work/negative"
 done
 RAVEN_RUNNER=codex/replay .raven/raven quint test codex/driver.qnt safe 100 60 12345
-quint run codex/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run codex/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 
 '''
 
@@ -178,7 +185,7 @@ d=$(mktemp -d .raven/stop.XXXXXXXX)
 .raven/raven lean prove process/proofs/Stop.lean
 .raven/raven quint check process/stop.qnt
 odin build process/replay -vet -vet-packages:main -out:"$d/replay"
-quint test process/stop.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test process/stop.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 set -- "$d"/*_run.itf.json
 test "$#" -ge 9
 "$d/replay" "$@"
@@ -190,5 +197,5 @@ for name in success term escalation overrun loss_after_term; do
   grep -q '^mismatch signals expected ' "$trace.log"
 done
 RAVEN_RUNNER=process/replay .raven/raven quint test process/stop.qnt safe 100 60 12345
-quint run process/stop.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run process/stop.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
