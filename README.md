@@ -7,9 +7,9 @@ membership does not imply an implemented live provider.
 
 ## Development
 
-Use Odin dev-2026-12. Initialize the verification tool with
-`git submodule update --init --checkout vendor/raven` when running formal
-checks. Generated binaries and traces go in `.raven`.
+Use Odin dev-2026-12. Clone recursively or run
+`git submodule update --init --checkout vendor/raven` before mise tasks.
+Raven provides the per-checkout output directory and verification tools. Generated binaries and traces go in `.raven`.
 
 Run `mise run test:reference` with a sibling Noko checkout to compare
 `tests/vendors.tsv` byte for byte with the original Rust implementation.
