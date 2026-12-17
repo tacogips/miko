@@ -28,6 +28,7 @@ linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
 windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
 [tasks."build:raven"]
+depends = ["builds:prepare"]
 run = [
   "mkdir -p .raven",
   "odin build vendor/raven/cli -out:.raven/raven",
@@ -41,6 +42,7 @@ run = "sh tests/reference.sh"
 depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex"]
 
 [tasks."test:consumer"]
+depends = ["builds:prepare"]
 run = '''
 set -eu
 mkdir -p .raven
@@ -58,6 +60,7 @@ depends = ["build:raven"]
 run = [".raven/raven lean prove agent/proofs/Saturation.lean", ".raven/raven lean prove agent/proofs/Agent.lean"]
 
 [tasks."test:agent"]
+depends = ["builds:prepare"]
 run = [
   "mkdir -p .raven",
   "odin test agent -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-debug",
@@ -65,6 +68,7 @@ run = [
 ]
 
 [tasks."test:process"]
+depends = ["builds:prepare"]
 run = '''
 set -eu
 mkdir -p .raven
@@ -139,6 +143,7 @@ quint run codex/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --
 '''
 
 [tasks."test:codex"]
+depends = ["builds:prepare"]
 run = '''
 set -eu
 mkdir -p .raven
@@ -155,6 +160,7 @@ description = "Build and run each provider without its sibling in the source tre
 run = "python tests/isolated/check.py"
 
 [tasks."verify:packages"]
+depends = ["builds:prepare"]
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
@@ -166,6 +172,7 @@ python "$deps" codex --require agent --require process --require wire --forbid c
 '''
 
 [tasks."test:neutral"]
+depends = ["builds:prepare"]
 run = '''
 set -eu
 mkdir -p .raven
@@ -199,3 +206,9 @@ done
 RAVEN_RUNNER=process/replay .raven/raven quint test process/stop.qnt safe 100 60 12345
 quint run process/stop.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
+
+[tasks."builds:prepare"]
+run = "python -B vendor/raven/cli/build_paths.py --project ."
+
+[tasks."builds:migrate"]
+run = "python -B vendor/raven/cli/build_paths.py --project . --migrate"
