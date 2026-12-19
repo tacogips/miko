@@ -12,6 +12,7 @@ package main
 import "core:c"
 import stdlib "core:c/libc"
 import "core:os"
+import "core:sys/posix"
 import "core:strings"
 
 foreign import libc "system:c"
@@ -310,7 +311,38 @@ main :: proc() {
 			}
 		}
 		sleep_forever()
-	case "coalesced":
+	case "tail":
+        write_all(1, REPLY3+"\n"+DELTA_HEL+"\n"+DONE+"\n")
+        sleep_forever()
+    case "dup", "early_dup", "failure_first", "flush":
+        zero :: `{"method":"thread/tokenUsage/updated","params":{` + T + `,"tokenUsage":{"total":{"totalTokens":0}}}}`
+        if name=="early_dup" {
+            write_all(1, DELTA_HEL+"\n"+USAGE+"\n"+DONE+"\n"+zero+"\n"+FAILED+"\n"+REPLY3+"\n")
+        } else if name=="dup" {
+            write_all(1, REPLY3+"\n"+REPLY3+"\n"+DELTA_HEL+"\n"+USAGE+"\n"+USAGE+"\n"+zero+"\n"+DONE+"\n"+DONE+"\n"+FAILED+"\n"+DELTA_LO+"\n"+USAGE+"\n")
+        } else if name=="failure_first" {
+            write_all(1, REPLY3+"\n"+DELTA_HEL+"\n"+USAGE+"\n"+FAILED+"\n"+DONE+"\n"+zero+"\n")
+        } else {
+            write_all(1, REPLY3+"\n"+DELTA_HEL+"\n"+USAGE+"\n"+DONE+"\n")
+        }
+        sleep_forever()
+    case "settle_ack", "settle_done":
+        line(REPLY3)
+        line(USAGE)
+        expect_line(INTERRUPT_LINE)
+        line(`{"id":4,"result":{}}`)
+        line(`{"id":4,"result":{}}`)
+        line(DELTA_HEL)
+        line(USAGE)
+        line(FOREIGN_DONE)
+        line(`{"id":7,"method":"item/commandExecution/requestApproval","params":{` + T + `}}`)
+        expect_response(`{"id":7,"result":{"decision":"denied"}}`)
+        if posix.mkdir("denied.ok", {.IRUSR,.IWUSR,.IXUSR}) != {} { _exit(96) }
+        if name=="settle_done" {
+            write_all(1, DONE+"\n"+INTERRUPTED+"\n"+USAGE+"\n")
+        }
+        sleep_forever()
+    case "coalesced":
 		write_all(1, strings.concatenate({REPLY3, "\r\n", DELTA_HEL, "\r\n", DELTA_LO, "\r\n", DONE, "\r\n"}))
 		sleep_forever()
 	case "early":

@@ -8,6 +8,7 @@ package codex
 // or real provider is involved; every directory lives under .raven.
 
 import "core:c"
+import "core:fmt"
 import "core:mem"
 import "core:strings"
 import "core:sys/posix"
@@ -1018,4 +1019,106 @@ test_failed_queue_growth_wipes_unpublished_copy :: proc(t: ^testing.T) {
 			testing.expect_value(t, b, byte(0))
 		}
 	}
+}
+
+Audit :: struct {
+    pid: Pid_Rec,
+    events: [dynamic]agent.Event,
+    closes, reaps, interrupts: int,
+    flipped, released, ack, timed_out: bool,
+    mode: string,
+    last: int,
+}
+audit_spawn :: proc(ctx: rawptr, pid: c.int) {
+    record_pid(&(^Audit)(ctx).pid, pid)
+}
+audit_sink :: proc(ctx: rawptr, ev: agent.Event) -> bool {
+    a := (^Audit)(ctx)
+    copy := ev
+    copy.text, _ = strings.clone(ev.text, context.temp_allocator)
+    append(&a.events, copy)
+    if len(a.events)==a.last {
+        if a.mode=="token" { a.flipped=true }
+        if a.mode=="refuse" { return false }
+    }
+    return true
+}
+audit_close :: proc(hp: rawptr, alloc: mem.Allocator) -> agent.Agent_Error {
+    h := (^Handle)(hp)
+    a := (^Audit)(h.hook_ctx)
+    if a.mode=="close" { a.flipped=true }
+    a.timed_out = h.fail_code==process.ETIMEDOUT
+    e := close_session(hp, alloc)
+    a.closes += 1
+    a.reaps += int(h.core.reaps)
+    a.interrupts = int(h.core.interrupts)
+    a.ack = h.core.interrupt_acked
+    a.released = !process.stdin_open(&h.child) && !process.stdout_open(&h.child) && h.reap_ok && h.closed && len(h.early)==0 && h.early_bytes==0 && h.rejects==0 && core_safe(&h.core)
+    return e
+}
+audit_case :: proc(t: ^testing.T, name: string, mode := "accept") {
+    s, ok := setup_scenario(t, name)
+    if !ok {return}
+    cfg := config_for(s)
+    cfg.retry.max_attempts = 10
+    if name=="flush" || name=="tail" {
+        cfg.env = env_of("HOME",s.home,"CODEX_HOME",s.chome,"AUDIT_SECRET","HelloWorld")
+    }
+    settling := name=="settle_ack" || name=="settle_done"
+    marker, _ := strings.clone_to_cstring(strings.concatenate({s.cwd,"/denied.ok"},context.temp_allocator),context.temp_allocator)
+    if settling { _ = posix.rmdir(marker) }
+    a := Audit{mode=mode, last=2, events=make([dynamic]agent.Event,context.temp_allocator)}
+    if settling || name=="tail" { a.last=1 }
+    opts := Options{trusted_profile=true, spawn_hook=audit_spawn, hook_ctx=&a, settle_ms=350, grace_ms=150, turn_ms=3000}
+    d := driver(&opts)
+    d.close = audit_close
+    sink := agent.Event_Sink{ctx=&a,emit=audit_sink}
+    token := agent.Cancel{ctx=&a,requested=proc(ctx:rawptr)->bool {return (^Audit)(ctx).flipped}}
+    out := agent.run_turn(d,cfg,HELLO,sink,token,context.allocator)
+    defer agent.free_outcome(&out,context.allocator)
+    receipt := settling && posix.rmdir(marker)=={}
+    fmt.printf("%s %s kind=%v unknown=%v result=%v events=%v receipt=%v timeout=%v closes=%d reaps=%d\n",name,mode,out.err.kind,out.err.unknown_outcome,out.result,a.events,receipt,a.timed_out,a.closes,a.reaps)
+    testing.expect(t, a.pid.spawns==1 && out.attempts==1 && !out.err.retryable && out.close_error.kind==.None)
+    testing.expect(t, a.closes==1 && a.reaps==1 && a.released)
+    r := Run{pid=a.pid}
+    expect_reaped(t,&r,name)
+    testing.expect(t,out.err.unknown_outcome==(name=="settle_ack"))
+    testing.expectf(t,a.timed_out==(name=="settle_ack"),"deadline mismatch %s",name)
+    testing.expectf(t,receipt==settling,"missing denial receipt %s",name)
+    testing.expect(t,a.flipped==(mode=="token" || mode=="close"))
+    testing.expect(t,a.interrupts==int(settling) && a.ack==settling)
+    full := agent.Usage{present={.Input,.Output,.Cached_Input,.Total,.Reasoning_Output,.Context_Window},input_tokens=7,output_tokens=3,total_tokens=42,reasoning_output_tokens=1,context_window=200000}
+    zero := agent.Usage{present={.Total}}
+    expected := [?]agent.Event{{kind=.TextDelta,text="Hel"},{kind=.Usage,usage=full},{kind=.Usage,usage=full},{kind=.Usage,usage=zero}}
+    want := expected[:2]
+    if settling { want=expected[1:2] }
+    if name=="dup" { want=expected[:] }
+    if name=="tail" { want=expected[:1] }
+    testing.expect_value(t,len(a.events),len(want))
+    for ev,i in want {
+        if i<len(a.events) { testing.expect_value(t,a.events[i],ev) }
+    }
+    if name=="failure_first" {
+        testing.expect(t,out.err.kind==.Codex && out.result=={})
+    } else if mode=="token" || mode=="refuse" {
+        testing.expectf(t,out.err.kind==.Cancelled && out.result=={},"expected cancellation and empty result %s %s",name,mode)
+    } else {
+        usage := full
+        if name=="dup" { usage=zero }
+        if name=="tail" { usage={} }
+        testing.expect(t,out.err.kind==.None && out.result.result_text=="Hel" && out.result.usage==usage)
+    }
+}
+@(test)
+audit_delivery :: proc(t: ^testing.T) {
+    for name in ([?]string{"dup","early_dup","failure_first"}) {audit_case(t,name)}
+    for name in ([?]string{"settle_ack","settle_done"}) {audit_case(t,name,"refuse")}
+    for name in ([?]string{"flush","tail"}) {
+        for mode in ([?]string{"accept","refuse","close"}) {audit_case(t,name,mode)}
+    }
+}
+@(test)
+audit_last_callback :: proc(t: ^testing.T) {
+    audit_case(t,"flush","token")
+    audit_case(t,"tail","token")
 }
