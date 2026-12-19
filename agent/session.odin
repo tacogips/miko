@@ -613,10 +613,8 @@ turn_drive :: proc(t: ^Turn) {
 				report.fatal = t.oom
 				t.primary = cerr
 			}
-			// A false sink during the flush latches cancellation for the machine.
-			if t.cancelled {
-				machine_cancel(m)
-			}
+			// Observe cancellation requested by the final flush callback.
+			turn_sync_cancel(t)
 		}
 
 		switch machine_prompt_done(m, report) {

@@ -936,3 +936,70 @@ test_fatal_failure_takes_precedence_over_cancellation :: proc(t: ^testing.T) {
 	machine_close_done(&m, true)
 	testing.expect(t, machine_safe(&m))
 }
+
+@(private = "file")
+Final_Flush_Ctx :: struct {
+	script: Script,
+	flag: Cancel_Flag,
+	mode: string,
+	rec: Recorder,
+	last: int,
+}
+
+@(private = "file")
+final_flush_emit :: proc(ctx: rawptr, e: Event) -> bool {
+	c := (^Final_Flush_Ctx)(ctx)
+	rec_emit(&c.rec, e)
+	if len(c.rec.kinds) == c.last {
+		if c.mode == "token" { c.flag.set = true }
+		if c.mode == "refuse" { return false }
+	}
+	return true
+}
+
+@(private = "file")
+final_flush_close :: proc(handle: rawptr, scratch: mem.Allocator) -> Agent_Error {
+	c := (^Final_Flush_Ctx)(handle)
+	if c.mode == "close" { c.flag.set = true }
+	return scripted_driver(nil).close(handle, scratch)
+}
+
+@(test)
+test_final_flush_cancellation_and_close_controls :: proc(t: ^testing.T) {
+	usage := Usage{present = {.Input, .Total}, input_tokens = 7, total_tokens = 9}
+	for with_usage in ([?]bool{false, true}) {
+		for mode in ([?]string{"accept", "refuse", "token", "close"}) {
+			steps := [dynamic]Script_Step{}
+			append(&steps, st_emit(.TextDelta, "sk-ab"))
+			if with_usage { append(&steps, st_usage(usage)) }
+			append(&steps, st_finish(Turn_Result{result_text = "sk-ab"}))
+			c := Final_Flush_Ctx{script = Script{steps = steps[:]}, flag = Cancel_Flag{trip_after = -1}, mode = mode, last = 1 + int(with_usage)}
+			rec_init(&c.rec)
+			d := scripted_driver(&c.script)
+			d.close = final_flush_close
+			out := run_turn(d, secret_config(), simple_input(), Event_Sink{ctx = &c, emit = final_flush_emit}, flag_cancel(&c.flag), context.allocator)
+			testing.expect_value(t, len(c.rec.kinds), c.last)
+			if len(c.rec.kinds) == c.last {
+				testing.expect_value(t, c.rec.kinds[0], Event_Kind.TextDelta)
+				testing.expect_value(t, c.rec.texts[0], "sk-ab")
+				if with_usage {
+					testing.expect_value(t, c.rec.kinds[1], Event_Kind.Usage)
+					testing.expect_value(t, c.rec.usages[1], usage)
+				}
+			}
+			if mode == "token" || mode == "refuse" {
+				testing.expect_value(t, out.err.kind, Error_Kind.Cancelled)
+				testing.expect(t, out.result == Turn_Result{})
+			} else {
+				testing.expect_value(t, out.err.kind, Error_Kind.None)
+				testing.expect_value(t, out.result.result_text, "sk-ab")
+			}
+			testing.expect_value(t, out.attempts, u32(1))
+			testing.expect_value(t, c.script.prompts, 1)
+			testing.expect_value(t, c.script.closes, 1)
+			free_outcome(&out, context.allocator)
+			rec_free(&c.rec)
+			delete(steps)
+		}
+	}
+}
