@@ -39,7 +39,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex"]
+depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp"]
 
 [tasks."test:consumer"]
 depends = ["builds:prepare"]
@@ -166,10 +166,11 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 for pkg in agent process wire; do
-  python "$deps" "$pkg" --forbid claude --forbid codex
+  python "$deps" "$pkg" --forbid claude --forbid codex --forbid acp
 done
-python "$deps" claude --require agent --require process --require wire --forbid codex
-python "$deps" codex --require agent --require process --require wire --forbid claude
+python "$deps" claude --require agent --require process --require wire --forbid codex --forbid acp
+python "$deps" codex --require agent --require process --require wire --forbid claude --forbid acp
+python "$deps" acp --require agent --require process --require wire --forbid claude --forbid codex
 '''
 
 [tasks."test:neutral"]
@@ -214,3 +215,23 @@ run = "python -B vendor/raven/cli/build_paths.py --project ."
 
 [tasks."builds:migrate"]
 run = "python -B vendor/raven/cli/build_paths.py --project . --migrate"
+
+[tasks."test:acp"]
+depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+.raven/raven lean prove acp/proofs/Exposure.lean
+.raven/raven quint check acp/exposure.qnt
+odin test acp -vet -out:"$RAVEN_RUN_DIR/acp-tests"
+odin build acp/replay -vet -out:"$RAVEN_RUN_DIR/acp-replay"
+quint test acp/exposure.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$RAVEN_RUN_DIR/{test}.itf.json"
+test -s "$RAVEN_RUN_DIR/exposure_run.itf.json"
+test -s "$RAVEN_RUN_DIR/completion_run.itf.json"
+"$RAVEN_RUN_DIR/acp-replay" "$RAVEN_RUN_DIR/exposure_run.itf.json" "$RAVEN_RUN_DIR/completion_run.itf.json"
+python3 acp/tests/replay_mutations.py "$RAVEN_RUN_DIR/acp-replay" "$RAVEN_RUN_DIR"
+RAVEN_RUNNER=acp/replay .raven/raven quint test acp/exposure.qnt safe 100 30 12345
+odin build acp/tests/fixture -vet -out:"$RAVEN_RUN_DIR/acp-fixture"
+odin build acp/tests/consumer -vet -out:"$RAVEN_RUN_DIR/acp-consumer"
+"$RAVEN_RUN_DIR/acp-consumer" "$RAVEN_RUN_DIR/acp-fixture" "$RAVEN_RUN_DIR"
+'''

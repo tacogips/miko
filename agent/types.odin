@@ -98,6 +98,7 @@ Usage :: struct {
 Turn_Result :: struct {
 	result_text, vendor_session_id, stop_reason: string,
 	usage:                                      Usage,
+	allow_empty_text:                           bool,
 }
 
 Error_Kind :: enum u8 {
@@ -142,6 +143,7 @@ Emit_Proc :: #type proc(ctx: rawptr, event: Event) -> bool
 Event_Sink :: struct {
 	ctx:  rawptr,
 	emit: Emit_Proc,
+ protect: proc(ctx: rawptr, value: string) -> bool,
 }
 Cancel :: struct {
 	ctx:       rawptr,

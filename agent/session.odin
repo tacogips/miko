@@ -357,8 +357,28 @@ core_emit :: proc(ctx: rawptr, event: Event) -> bool {
 }
 
 @(private = "file")
+turn_protect :: proc(ctx: rawptr, value: string) -> bool {
+ t := (^Turn)(ctx)
+ owned, ok := dup_string(value, t.a)
+ if !ok { t.oom = true; return false }
+ values, err := make([]string, len(t.secrets.values) + 1, t.a)
+ if err != nil { free_string(owned, t.a); t.oom = true; return false }
+ copy(values, t.secrets.values)
+ values[len(values)-1] = owned
+ for i in 1..<len(values) {
+  v := values[i]; j := i
+  for j > 0 && len(values[j-1]) < len(v) { values[j] = values[j-1]; j -= 1 }
+  values[j] = v
+ }
+ if t.secrets.values != nil { delete(t.secrets.values, t.a) }
+ t.secrets.values = values
+ t.secrets.owned = owned
+ return true
+}
+
+@(private = "file")
 turn_sink :: proc(t: ^Turn) -> Event_Sink {
-	return Event_Sink{ctx = t, emit = core_emit}
+	return Event_Sink{ctx = t, emit = core_emit, protect = turn_protect}
 }
 
 // Success path: emit protected residual text and any queued events.
@@ -490,7 +510,7 @@ turn_complete :: proc(t: ^Turn, result: Turn_Result) -> (ok: bool, err: Agent_Er
 	if is_blank(raw) {
 		raw = buf_string(&t.answer)
 	}
-	if is_blank(raw) {
+	if is_blank(raw) && !result.allow_empty_text {
 		return false, Agent_Error{kind = .EmptyResponse, message = "agent returned an empty response"}
 	}
 	text, ok1 := scrub_string(&t.secrets, raw, t.a)
@@ -522,6 +542,7 @@ turn_complete :: proc(t: ^Turn, result: Turn_Result) -> (ok: bool, err: Agent_Er
 		vendor_session_id = sid,
 		stop_reason       = stop,
 		usage             = usage,
+		allow_empty_text  = result.allow_empty_text,
 	}
 	t.have_final = true
 	return true, {}
@@ -596,7 +617,7 @@ turn_drive :: proc(t: ^Turn) {
 		report: Prompt_Report
 		if t.oom {
 			report.fatal = true
-			t.primary = Agent_Error{kind = .OutOfMemory}
+			t.primary = Agent_Error{kind = .OutOfMemory, unknown_outcome = perr.unknown_outcome}
 		} else if perr.kind != .None {
 			report = Prompt_Report {
 				kind            = perr.kind,

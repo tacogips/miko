@@ -137,6 +137,7 @@ buf_drop_front :: proc(b: ^Buf, k: int) {
 Secrets :: struct {
 	values: []string, // borrowed from the caller's config, longest first
 	a:      mem.Allocator,
+ owned: string,
 }
 
 ascii_upper :: proc(c: u8) -> u8 {
@@ -236,6 +237,8 @@ secrets_collect :: proc(config: Session_Config, a: mem.Allocator) -> (s: Secrets
 }
 
 secrets_release :: proc(s: ^Secrets) {
+ free_string(s.owned, s.a)
+ s.owned = ""
 	if s.values != nil {
 		delete(s.values, s.a)
 	}
