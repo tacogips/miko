@@ -155,7 +155,7 @@ machine_start_prompt :: proc(m: ^Machine) -> bool {
 }
 
 machine_event :: proc(m: ^Machine) {
-	if m.phase != .Prompting {
+	if m.phase != .Prompting || m.cancelled {
 		m.faults += 1
 		return
 	}

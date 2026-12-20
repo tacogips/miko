@@ -121,7 +121,7 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 // --- implementation driver ----------------------------------------------------------------
 
 apply_init :: proc(s: ^State, a: Action) -> bool {
-	if a.op != "init" {
+	if a.op != "init" || a.ok || a.transport || a.retryable || a.unknown {
 		return false
 	}
 	if a.a < 0 || a.a > i64(max(u32)) || a.b < 0 || a.c < 0 {
@@ -135,6 +135,9 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 
 apply_step :: proc(s: ^State, a: Action) -> bool {
 	m := &s.m
+	if a.a != 0 || a.b != 0 || a.c != 0 {return false}
+	if a.op != "prompt_done" && (a.transport || a.retryable || a.unknown) {return false}
+	if a.op != "prompt_done" && a.op != "close_done" && a.ok {return false}
 	switch a.op {
 	case "cancel":
 		if m.phase == .Terminal {
@@ -317,7 +320,11 @@ run_scenario :: proc(sc: Scenario) -> (failures: int) {
 	check(&failures, sc.name, "attempts", sc.attempts, int(out.attempts))
 	check(&failures, sc.name, "events", sc.events, events)
 	check(&failures, sc.name, "virtual elapsed", sc.elapsed_ms, script.elapsed_ms)
-	check(&failures, sc.name, "close failed", sc.close_failed, out.close_error.kind != .None)
+	check(&failures, sc.name, "close kind", agent.Error_Kind.CloseTimeout if sc.close_failed else agent.Error_Kind.None, out.close_error.kind)
+	check(&failures, sc.name, "result text", "ok" if sc.want_kind == .None else "", out.result.result_text)
+	check(&failures, sc.name, "result session", "", out.result.vendor_session_id)
+	check(&failures, sc.name, "result stop reason", "", out.result.stop_reason)
+	check(&failures, sc.name, "result usage", agent.Usage{}, out.result.usage)
 	agent.free_outcome(&out, a)
 	if len(track.allocation_map) > 0 || len(track.bad_free_array) > 0 {
 		fmt.eprintfln("scenario %s: %d leaks, %d bad frees", sc.name, len(track.allocation_map), len(track.bad_free_array))

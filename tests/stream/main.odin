@@ -7,10 +7,16 @@ import a "../../agent"
 // Consumer-side regression. Never log provider text, even on a failure.
 Capture :: struct {
 	answer, reasoning: strings.Builder,
+	order: bool, index: int, mismatch: bool,
 }
 
 record :: proc(ctx: rawptr, event: a.Event) -> bool {
 	c := cast(^Capture)ctx
+	if c.order {
+		want := [6]a.Event{{kind=.ThinkingDelta,text="s"}, {kind=.TextDelta,text="s"}, {kind=.Warning,text="notice"}, {kind=.TextDelta,text="1"}, {kind=.ThinkingDelta,text="o"}, {kind=.TextDelta,text="2"}}
+		if c.index >= len(want) {c.mismatch = true} else if event.kind != want[c.index].kind || event.text != want[c.index].text {c.mismatch = true}
+		c.index += 1
+	}
 	if event.kind == .TextDelta {strings.write_string(&c.answer, event.text)}
 	if event.kind == .ThinkingDelta {strings.write_string(&c.reasoning, event.text)}
 	return true
@@ -68,12 +74,13 @@ check_order :: proc() {
 		{kind=.Emit, event={kind=.TextDelta,text="2"}},
 		{kind=.Finish},
 	}}
-	c: Capture
+	c := Capture{order=true}
 	defer strings.builder_destroy(&c.answer)
 	defer strings.builder_destroy(&c.reasoning)
 	out := a.run_turn(a.scripted_driver(&s), cfg, {prompt="test"}, {ctx=&c, emit=record}, {}, context.allocator)
 	defer a.free_outcome(&out, context.allocator)
-	assert(out.err.kind == .None && out.result.result_text == "s12")
+	assert(out.err.kind == .None && s.closes == 1 && out.result.result_text == "s12")
+	assert(!c.mismatch && c.index == 6)
 	assert(strings.to_string(c.answer) == "s12" && strings.to_string(c.reasoning) == "so")
 }
 

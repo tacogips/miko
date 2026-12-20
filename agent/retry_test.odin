@@ -159,3 +159,19 @@ test_machine_pre_cancel_and_cancel_after_terminal :: proc(t: ^testing.T) {
 	testing.expect_value(t, m2.verdict, Verdict.Failure)
 	testing.expect(t, machine_safe(&m2))
 }
+
+@(test)
+test_machine_event_after_cancel :: proc(t: ^testing.T) {
+	m := machine_init({})
+	machine_start_open(&m)
+	machine_open_done(&m, true)
+	machine_start_prompt(&m)
+	machine_event(&m)
+	machine_cancel(&m)
+	before := m
+	machine_event(&m)
+	testing.expect_value(t, m.faults, before.faults + 1)
+	testing.expect_value(t, m.attempt_events, before.attempt_events)
+	testing.expect_value(t, m.total_events, before.total_events)
+	testing.expect_value(t, m.acquired, before.acquired)
+}
