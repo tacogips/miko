@@ -68,19 +68,18 @@ run = [
 ]
 
 [tasks."test:process"]
-depends = ["builds:prepare"]
+depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-work=$(mktemp -d "$PWD/.raven/process.XXXXXXXX")
+work="$RAVEN_RUN_DIR"
 mkdir "$work/ok" "$work/ignore_term"
-odin build claude/tests/fixture -vet -out:"$work/fixture"
-ln "$work/fixture" "$work/linked"
-mv -f "$work/linked" .raven/claude-fixture
+odin build claude/tests/fixture -vet -out:"$work/claude-fixture"
 for mode in none speed; do
   odin test claude -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/claude-tests"
   odin build tests/process -vet -o:"$mode" -out:"$work/consumer"
-  python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/fixture" "$work/ok" "$work/ignore_term"
+  python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/claude-fixture" "$work/ok" "$work/ignore_term"
 done
 '''
 
@@ -121,9 +120,10 @@ run = [
 
 [tasks."verify:codex"]
 depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-work=$(mktemp -d .raven/codex.XXXXXXXX)
+work="$RAVEN_RUN_DIR"
 .raven/raven lean prove codex/proofs/Codex.lean
 .raven/raven quint check codex/driver.qnt
 odin build codex/replay -vet -vet-packages:main -out:"$work/replay"
@@ -143,13 +143,13 @@ quint run codex/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --
 '''
 
 [tasks."test:codex"]
-depends = ["builds:prepare"]
+depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-work=$(mktemp -d .raven/codex-process.XXXXXXXX)
-odin build codex/tests/fixture -vet -out:"$work/fixture"
-mv -f "$work/fixture" .raven/codex-fixture
+work="$RAVEN_RUN_DIR"
+odin build codex/tests/fixture -vet -out:"$work/codex-fixture"
 for mode in none speed; do
   odin test codex -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/native"
 done
@@ -172,11 +172,12 @@ python "$deps" codex --require agent --require process --require wire --forbid c
 '''
 
 [tasks."test:neutral"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-work=$(mktemp -d .raven/neutral.XXXXXXXX)
+work="$RAVEN_RUN_DIR"
 for pkg in process wire; do
   for opt in none speed; do
     odin test "$pkg" -vet -o:"$opt" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/$pkg-$opt"

@@ -11,7 +11,6 @@ import "core:c"
 import "core:fmt"
 import "core:mem"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
 
 import "../agent"
@@ -30,20 +29,6 @@ foreign itg_libc {
 }
 
 @(private = "file")
-itg_root :: proc() -> string {
-	buf: [4096]u8
-	if posix.getcwd(raw_data(buf[:]), len(buf)) == nil {
-		return ""
-	}
-	n := 0
-	for n < len(buf) && buf[n] != 0 {
-		n += 1
-	}
-	out, _ := strings.clone(string(buf[:n]), context.temp_allocator)
-	return out
-}
-
-@(private = "file")
 itg_dir :: proc(path: string) {
 	cpath, _ := strings.clone_to_cstring(path, context.temp_allocator)
 	_ = process.make_dir(cpath) // an existing directory from an earlier run is fine
@@ -56,9 +41,10 @@ Fix :: struct {
 
 @(private = "file")
 itg_fixture :: proc(t: ^testing.T, scenario: string) -> (f: Fix, ok: bool) {
-	root := itg_root()
-	f.exe = strings.concatenate({root, "/.raven/claude-fixture"}, context.temp_allocator)
-	base := strings.concatenate({root, "/.raven/claude-fixture-cwd"}, context.temp_allocator)
+	root, root_ok := fixture_root(t)
+	if !root_ok {return f, false}
+	f.exe = strings.concatenate({root, "/claude-fixture"}, context.temp_allocator)
+	base := strings.concatenate({root, "/claude-fixture-cwd"}, context.temp_allocator)
 	f.cwd = strings.concatenate({base, "/", scenario}, context.temp_allocator)
 	cexe, _ := strings.clone_to_cstring(f.exe, context.temp_allocator)
 	if !process.is_regular_executable(cexe) {
@@ -312,12 +298,12 @@ integration_environment_override_of_path_is_applied_not_merged :: proc(t: ^testi
 
 @(test)
 integration_claude_resolves_in_path_order_and_only_through_absolute_components :: proc(t: ^testing.T) {
-	root := itg_root()
-	base := strings.concatenate({root, "/.raven/claude-path-test"}, context.temp_allocator)
+	root, root_ok := fixture_root(t)
+	if !root_ok {return}
+	base := strings.concatenate({root, "/claude-path-test"}, context.temp_allocator)
 	first := strings.concatenate({base, "/first"}, context.temp_allocator)
 	second := strings.concatenate({base, "/second"}, context.temp_allocator)
 	empty := strings.concatenate({base, "/empty"}, context.temp_allocator)
-	itg_dir(strings.concatenate({root, "/.raven"}, context.temp_allocator))
 	itg_dir(base)
 	itg_dir(first)
 	itg_dir(second)

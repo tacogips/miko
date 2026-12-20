@@ -13,20 +13,6 @@ import "../agent"
 import "../process"
 
 @(private = "file")
-repo_root :: proc() -> string {
-	buf: [4096]u8
-	if posix.getcwd(raw_data(buf[:]), len(buf)) == nil {
-		return ""
-	}
-	n := 0
-	for n < len(buf) && buf[n] != 0 {
-		n += 1
-	}
-	out, _ := strings.clone(string(buf[:n]), context.temp_allocator)
-	return out
-}
-
-@(private = "file")
 Setup :: struct {
 	exe, cwd: string,
 }
@@ -34,9 +20,10 @@ Setup :: struct {
 // fixture_setup creates the scenario directory and checks the binary exists.
 @(private = "file")
 fixture_setup :: proc(t: ^testing.T, scenario: string) -> (s: Setup, ok: bool) {
-	root := repo_root()
-	s.exe = strings.concatenate({root, "/.raven/claude-fixture"}, context.temp_allocator)
-	base := strings.concatenate({root, "/.raven/claude-fixture-cwd"}, context.temp_allocator)
+	root, root_ok := fixture_root(t)
+	if !root_ok {return s, false}
+	s.exe = strings.concatenate({root, "/claude-fixture"}, context.temp_allocator)
+	base := strings.concatenate({root, "/claude-fixture-cwd"}, context.temp_allocator)
 	s.cwd = strings.concatenate({base, "/", scenario}, context.temp_allocator)
 	cexe, _ := strings.clone_to_cstring(s.exe, context.temp_allocator)
 	if !process.is_regular_executable(cexe) {

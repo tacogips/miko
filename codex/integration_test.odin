@@ -10,26 +10,12 @@ package codex
 import "core:c"
 import "core:fmt"
 import "core:mem"
-import "core:strings"
 import "core:sys/posix"
+import "core:strings"
 import "core:testing"
 
 import "../agent"
 import "../process"
-
-@(private = "file")
-repo_root :: proc() -> string {
-	buf: [4096]u8
-	if posix.getcwd(raw_data(buf[:]), len(buf)) == nil {
-		return ""
-	}
-	n := 0
-	for n < len(buf) && buf[n] != 0 {
-		n += 1
-	}
-	out, _ := strings.clone(string(buf[:n]), context.temp_allocator)
-	return out
-}
 
 @(private = "file")
 make_dir :: proc(path: string) {
@@ -44,9 +30,10 @@ Setup :: struct {
 
 @(private = "file")
 setup_scenario :: proc(t: ^testing.T, scenario: string) -> (s: Setup, ok: bool) {
-	s.root = repo_root()
-	s.exe = strings.concatenate({s.root, "/.raven/codex-fixture"}, context.temp_allocator)
-	base := strings.concatenate({s.root, "/.raven/codex-fixture-cwd"}, context.temp_allocator)
+	s.root, ok = fixture_root(t)
+	if !ok {return s, false}
+	s.exe = strings.concatenate({s.root, "/codex-fixture"}, context.temp_allocator)
+	base := strings.concatenate({s.root, "/codex-fixture-cwd"}, context.temp_allocator)
 	s.cwd = strings.concatenate({base, "/", scenario}, context.temp_allocator)
 	s.home = strings.concatenate({s.cwd, "/home"}, context.temp_allocator)
 	s.chome = strings.concatenate({s.cwd, "/codex-home"}, context.temp_allocator)
