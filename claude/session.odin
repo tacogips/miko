@@ -30,6 +30,10 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	}
 	model := h.model
 	if input.model_override != "" {
+		// A turn override can never change an authorized fixed-effort model.
+		if h.effort == .Medium && input.model_override != h.model {
+			return agent.Turn_Result{}, make_error(.InvalidParams, 0, "model override conflicts with medium effort")
+		}
 		model = input.model_override
 	}
 	req, rerr := build_request(h, input, scratch)

@@ -43,13 +43,55 @@ A live provider session has not yet been validated.
 
 ## ACP driver
 
-The ACP driver supports the Cursor, Kiro, OpenCode and Muse ACP profiles through
+The ACP driver supports the Cursor, Kiro, OpenCode and Muse ACP profiles, and
+conditionally Antigravity (see below), through
 `agent.run_turn`. It implements newline-delimited JSON-RPC, session creation or
 authorized loading, prompt updates, and ACP v1 and v2 completion. Permission
 requests are denied; peer operations are not executed. Images, schemas and
 interactive permissions are unsupported. Model selection requires the configured
 grant where applicable. The caller owns the driver options and their referenced
 storage until close.
+
+### Antigravity (conditional)
+
+The `.Antigravity` vendor uses the same ACP path with `<absolute agy> acp` over
+stdio and no other argument; it never receives `--model`, `--effort` or other
+CLI syntax. Support is conditional on what the peer negotiates in the session
+itself, and nothing is claimed beyond the offline fixtures:
+
+* The caller supplies `Options.model_grant`, and `Session_Config.model` must be
+  byte-for-byte equal to it (nonblank; no sentinel, normalization or default).
+  A turn `model_override` must be absent or identical. There is no implicit or
+  default route to any other model.
+* After `session/new` or an authorized `session/load`, the peer must advertise a
+  `models.availableModels` list that contains the exact model ID once. The
+  driver then always sends `session/set_model` for that session and grant, even
+  when the model is already current, and sends prompt bytes only after a
+  correlated successful acknowledgement. A missing, unlisted, or merely
+  "current" model fails with `UnsupportedCapability`; malformed, ambiguous,
+  contradictory or stale evidence fails with `Protocol`. Failure of selection
+  leaves the outcome known and sends zero prompt bytes.
+* Reasoning effort is **not implemented** for ACP profiles. Any non-`Unset`
+  `effort` or `effort_override` is rejected with `UnsupportedCapability`
+  (`ACP does not implement reasoning effort`); it is never faked, mapped or
+  forwarded.
+* Permissions must be `.None` with `.NoTools`; permission requests are denied
+  noninteractively and reported, and no tool is executed.
+
+Model discovery through `agy` is not guaranteed by this repository's contracts
+or documentation. Whether an installed `agy` offers `session/set_model` is
+unverified here; if it does not, turns fail closed rather than falling back.
+
+## Claude Code fixed effort
+
+`Session_Config.effort` accepts `.Unset` (unchanged behavior) and `.Medium`.
+Medium appends exactly one `--effort medium` pair after the optional model pair
+and requires a concrete validated configured model; a turn `model_override`
+must be absent or equal to it, and `effort_override` stays `.Unset`. All other
+efforts, including `.None` and invalid enum bytes, are rejected before any
+process starts. A CLI rejection is never retried without the switch. The
+`--effort` flag is verified only against a synthetic executable; live CLI
+acceptance has not been validated.
 
 ACP verification uses synthetic local fixtures; live provider compatibility has
 not yet been validated. Run `mise run test:acp` for the offline consumer fixture

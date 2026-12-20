@@ -487,3 +487,63 @@ process_reap_overrun_is_latched_but_child_is_reaped :: proc(t: ^testing.T) {
 	testing.expect_value(t, out.err.kind, agent.Error_Kind.Transport)
 	testing.expect(t, out.close_error.kind == .None || out.close_error.kind == .CloseTimeout)
 }
+
+// Medium effort through the real driver lifecycle: the fixture asserts that
+// argv is the fixed vector, one model pair and exactly one trailing
+// "--effort medium" pair, and fails with exit 97 otherwise.
+@(test)
+process_medium_effort_argv_and_override_rules :: proc(t: ^testing.T) {
+	for scenario in ([?]string{"effort_medium", "effort_medium_same_override"}) {
+		s, ok := fixture_setup(t, scenario)
+		if !ok { return }
+		opts := FAST
+		cfg := config_for(s)
+		cfg.model = "claude-test-1"
+		cfg.effort = .Medium
+		input := agent.Turn_Input{prompt = "hello"}
+		if scenario == "effort_medium_same_override" {
+			input.model_override = "claude-test-1"
+		}
+		r: Result
+		run(&r, cfg, input, &opts)
+		testing.expectf(t, r.out.err.kind == .None, "%s: %v code %d", scenario, r.out.err.kind, r.out.err.code)
+		testing.expect_value(t, r.out.close_error.kind, agent.Error_Kind.None)
+		testing.expect_value(t, r.out.attempts, u32(1))
+		testing.expect_value(t, r.out.result.result_text, "Hello")
+		result_destroy(&r)
+	}
+
+	// A differing override never reaches a child.
+	{
+		s, ok := fixture_setup(t, "effort_medium")
+		if !ok { return }
+		opts := FAST
+		cfg := config_for(s)
+		cfg.model = "claude-test-1"
+		cfg.effort = .Medium
+		r: Result
+		run(&r, cfg, agent.Turn_Input{prompt = "hello", model_override = "override-2"}, &opts)
+		testing.expect_value(t, r.out.err.kind, agent.Error_Kind.InvalidParams)
+		testing.expect(t, !r.out.err.unknown_outcome)
+		testing.expect_value(t, r.out.attempts, u32(1))
+		result_destroy(&r)
+	}
+
+	// A CLI rejection (the "model" fixture scenario exits 97 on any effort
+	// switch) is a process failure and is not retried without the switches.
+	{
+		s, ok := fixture_setup(t, "model")
+		if !ok { return }
+		opts := FAST
+		cfg := config_for(s)
+		cfg.model = "claude-test-1"
+		cfg.effort = .Medium
+		cfg.retry.max_attempts = 3
+		r: Result
+		run(&r, cfg, agent.Turn_Input{prompt = "hello"}, &opts)
+		testing.expect_value(t, r.out.err.kind, agent.Error_Kind.Process)
+		testing.expect_value(t, r.out.err.code, i64(97))
+		testing.expect_value(t, r.out.attempts, u32(1))
+		result_destroy(&r)
+	}
+}

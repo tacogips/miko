@@ -239,6 +239,45 @@ alloc_open_fails_closed_without_leaking_a_handle :: proc(t: ^testing.T) {
 	testing.expect(t, reached_clean)
 }
 
+// The Medium launch layout adds argv entries; open and argv construction must
+// still fail closed on every allocation failure and close without allocating.
+@(test)
+alloc_open_medium_effort_fails_closed :: proc(t: ^testing.T) {
+	cfg := agent.default_config(.ClaudeCode)
+	cfg.executable = "/usr/bin/true"
+	cfg.working_dir = "/tmp"
+	cfg.env = []agent.Env_Entry{{"PATH", "/usr/bin:/bin"}}
+	cfg.model = "claude-test-1"
+	cfg.effort = .Medium
+
+	reached_clean := false
+	for n in 1 ..= 400 {
+		backing: mem.Dynamic_Arena
+		mem.dynamic_arena_init(&backing)
+		f := Fail_Alloc{inner = mem.dynamic_arena_allocator(&backing), fail_at = n}
+		fa := fail_allocator(&f)
+		drv := driver(nil)
+		h, err := drv.open(drv.ctx, cfg, agent.Cancel{}, fa)
+		#partial switch err.kind {
+		case .None:
+			before := f.count
+			testing.expect_value(t, drv.close(h, fa).kind, agent.Error_Kind.None)
+			testing.expect_value(t, f.count, before)
+		case .OutOfMemory:
+			testing.expectf(t, h == nil, "n=%d: handle returned with OutOfMemory", n)
+		case:
+			testing.expectf(t, false, "n=%d: unexpected %v", n, err.kind)
+		}
+		done := f.failures == 0
+		mem.dynamic_arena_destroy(&backing)
+		if done {
+			reached_clean = true
+			break
+		}
+	}
+	testing.expect(t, reached_clean)
+}
+
 // A run that already holds its limits never grows its frame buffer past the
 // cap, however many frames pass through it.
 @(test)

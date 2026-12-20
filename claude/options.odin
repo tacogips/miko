@@ -49,6 +49,7 @@ Handle :: struct {
 	env_count:     int,
 	env_bytes:     int,
 	model:         string,
+	effort:        agent.Effort, // Unset or Medium only; fixed at open
 	system_prompt: string,
 	closed, busy:  bool,
 	cleanup_fault: bool, // a reap budget expired (reported as CloseTimeout)
@@ -156,8 +157,8 @@ CLAUDE_NAME :: "claude"
 // with the longest permitted model and env_bytes of environment storage must
 // fit the shared budget for every component, validated before the first hit.
 // Only regular, executable files match, so a directory named claude is skipped.
-resolve_claude :: proc(path: string, a: mem.Allocator, env_bytes := 0) -> (exe: cstring, err: agent.Agent_Error) {
-	overhead := argv_storage_bytes(0, MODEL_MAX_BYTES) + env_bytes
+resolve_claude :: proc(path: string, a: mem.Allocator, env_bytes := 0, model_len := MODEL_MAX_BYTES, medium := false) -> (exe: cstring, err: agent.Agent_Error) {
+	overhead := argv_storage_bytes(0, model_len, medium) + env_bytes
 	found, fault := process.find_executable(path, CLAUDE_NAME, overhead, process.ARG_ENV_BYTES_LIMIT, a)
 	switch fault {
 	case .None:
@@ -192,13 +193,24 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	}
 	if len(config.arguments) != 0 || config.provider_name != "" || config.base_url != "" ||
 	   config.api_key_env != "" || config.vendor_session_id != "" || config.session_reuse ||
-	   config.web_search || config.tool_policy != .NoTools || config.permissions != .None ||
-	   config.effort != .Unset {
+	   config.web_search || config.tool_policy != .NoTools || config.permissions != .None {
 		return nil, make_error(.UnsupportedCapability, 0, "unsupported session option")
 	}
+	// Explicit whitelist: Unset and Medium. .None, every other level and any
+	// invalid enum byte are rejected before anything is allocated.
+	if config.effort != .Unset && config.effort != .Medium {
+		return nil, make_error(.UnsupportedCapability, 0, "unsupported effort")
+	}
+	medium := config.effort == .Medium
 	if config.model != "" && !valid_model(config.model) {
 		return nil, make_error(.InvalidParams, 0, "invalid model")
 	}
+	if medium && config.model == "" {
+		return nil, make_error(.InvalidParams, 0, "medium effort requires a configured model")
+	}
+	// Unset budgets the largest permitted model, since a turn override may
+	// select it. Medium forbids a differing override, so its model is fixed.
+	model_budget := len(config.model) if medium else MODEL_MAX_BYTES
 	if !utf8.valid_string(config.system_prompt) {
 		return nil, make_error(.InvalidParams, 0, "invalid system prompt")
 	}
@@ -242,7 +254,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	}
 	count := plan.count
 	env_total := plan.bytes
-	if argv_entries(true) + count > process.ARG_ENV_ENTRY_LIMIT {
+	if argv_entries(true, medium) + count >process.ARG_ENV_ENTRY_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "too many arguments")
 	}
 	if env_total > process.ARG_ENV_BYTES_LIMIT {
@@ -256,7 +268,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		if !found {
 			return nil, make_error(.EnvNotProvided, 0, "PATH required to resolve claude")
 		}
-		resolved, rerr := resolve_claude(path, scratch, env_total)
+		resolved, rerr := resolve_claude(path, scratch, env_total, model_budget, medium)
 		if rerr.kind != .None {
 			return nil, rerr
 		}
@@ -265,7 +277,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		if config.executable[0] != '/' || !process.valid_text(config.executable) {
 			return nil, make_error(.InvalidParams, 0, "executable must be absolute or claude")
 		}
-		if argv_storage_bytes(len(config.executable), MODEL_MAX_BYTES) + env_total > process.ARG_ENV_BYTES_LIMIT {
+		if argv_storage_bytes(len(config.executable), model_budget, medium) + env_total > process.ARG_ENV_BYTES_LIMIT {
 			return nil, make_error(.InvalidParams, 0, "executable exceeds the size limit")
 		}
 		cs, ok := process.to_cstr(config.executable, scratch)
@@ -309,6 +321,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	h.env_count = count
 	h.env_bytes = env_total
 	h.model = model
+	h.effort = config.effort
 	h.system_prompt = sys
 	return rawptr(h), agent.Agent_Error{}
 }

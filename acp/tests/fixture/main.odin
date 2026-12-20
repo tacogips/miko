@@ -89,6 +89,115 @@ line :: proc(duplex := false) -> string {
  }
  return string(b[:])
 }
+// agy_mode reads the per-scenario file in the working directory; an empty
+// result selects the legacy fixture behavior for every other profile.
+agy_mode :: proc() -> string {
+ data, err := os.read_entire_file("agy.mode", context.allocator)
+ if err != nil { return "" }
+ return string(data)
+}
+
+agy_line :: proc() -> (string, bool) {
+ b := make([dynamic]u8)
+ for {
+  if input_at == input_end {
+   input_end = read(0, &input_buffer[0], uint(len(input_buffer)))
+   input_at = 0
+   if input_end <= 0 { input_end = 0; return "", false }
+  }
+  x := input_buffer[input_at]
+  input_at += 1
+  if x == 10 { break }
+  append(&b, x)
+ }
+ return string(b[:]), true
+}
+
+// After a scripted failure, any prompt the client still writes is recorded.
+agy_drain :: proc() {
+ for {
+  text, ok := agy_line()
+  if !ok { return }
+  if strings.contains(text, `"method":"session/prompt"`) { mark("agy.prompt-seen", "") }
+ }
+}
+
+agy_models :: proc(mode: string) -> string {
+ switch mode {
+ case "no-models": return ""
+ case "empty-models": return `,"models":{}`
+ case "current-only": return `,"models":{"currentModelId":"agy-granted"}`
+ case "not-listed": return `,"models":{"availableModels":[{"modelId":"agy-other"}]}`
+ case "malformed-list": return `,"models":{"availableModels":{"modelId":"agy-granted"}}`
+ case "duplicate-listing": return `,"models":{"availableModels":[{"modelId":"agy-granted"},{"modelId":"agy-granted"}]}`
+ }
+ return `,"models":{"currentModelId":"agy-other","availableModels":[{"modelId":"agy-other"},{"modelId":"agy-granted"}]}`
+}
+
+agy_update :: proc(session, text: string) -> string {
+ return strings.concatenate({`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"`, session, `","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"`, text, `"}}}}`, "\n"}, context.allocator)
+}
+
+// Antigravity peer: new/load, explicit selection, then the prompt. Requests are
+// numbered 1 initialize, 2 new/load, 3 set_model, 4 prompt.
+agy_session :: proc(mode, version: string) {
+ mark("agy.launched", "")
+ request, ok := agy_line()
+ if !ok { return }
+ is_load := strings.contains(request, `"method":"session/load"`)
+ if !is_load && !strings.contains(request, `"method":"session/new"`) { _exit(95) }
+ if is_load && !strings.contains(request, `"sessionId":"agy-session"`) { _exit(95) }
+ reply_id := "agy-session"
+ if mode == "wrong-load-id" { reply_id = "agy-other-session" }
+ ack :: `{"jsonrpc":"2.0","id":3,"result":{}}` + "\n"
+ result := strings.concatenate({`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"`, reply_id, `"`, agy_models(mode), `}}`, "\n"}, context.allocator)
+ if mode == "early-reply" {
+  // The selection reply is already buffered before its request exists.
+  send(strings.concatenate({result, ack}, context.allocator))
+ } else if mode == "stale-updates" {
+  send(strings.concatenate({agy_update("agy-old", "stale-text"), result, agy_update("agy-session", "stale-history")}, context.allocator))
+ } else { send(result) }
+ next, has_next := agy_line()
+ if !has_next { return }
+ if strings.contains(next, `"method":"session/prompt"`) { mark("agy.prompt-seen", ""); return }
+ if !strings.contains(next, `"method":"session/set_model"`) { _exit(95) }
+ mark("agy.set-model-seen", "")
+ // Grant B selects the model the peer already reports as current.
+ want := `"modelId":"agy-granted"`
+ if mode == "ok-b" { want = `"modelId":"agy-other"` }
+ if !strings.contains(next, `"sessionId":"agy-session"`) || !strings.contains(next, want) { _exit(95) }
+ switch mode {
+ case "reject": send(`{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"denied"}}` + "\n"); agy_drain(); return
+ case "echo-model": send(`{"jsonrpc":"2.0","id":3,"result":{"modelId":"agy-other"}}` + "\n"); agy_drain(); return
+ case "echo-session": send(`{"jsonrpc":"2.0","id":3,"result":{"sessionId":"agy-other-session"}}` + "\n"); agy_drain(); return
+ case "wrong-ack-id": send(`{"jsonrpc":"2.0","id":99,"result":{}}` + "\n"); agy_drain(); return
+ case "malformed-ack": send(`{"jsonrpc":"2.0","id":3,"result":"ok"}` + "\n"); agy_drain(); return
+ case "duplicate-ack": send(ack + ack); agy_drain(); return
+ case "eof": return
+ case "stall": signal(15, rawptr(uintptr(1))); sleep(5); return
+ case "cancel": mark("agy.ready", ""); sleep(5); return
+ case "early-reply": agy_drain(); return
+ }
+ // An old-session update in the selection window cannot contribute anything.
+ if mode == "stale-updates" { send(strings.concatenate({agy_update("agy-old", "stale-text"), ack}, context.allocator)) } else { send(ack) }
+ prompt, has_prompt := agy_line()
+ if !has_prompt { return }
+ if !strings.contains(prompt, `"method":"session/prompt"`) || !strings.contains(prompt, `"sessionId":"agy-session"`) { _exit(95) }
+ if !strings.contains(prompt, `"text":"agy-hello"`) { _exit(95) }
+ if mode == "handoff" && !strings.contains(prompt, `"text":"agy-handoff-marker"`) { _exit(95) }
+ mark("agy.prompted", "")
+ if mode == "permission" {
+  send(`{"jsonrpc":"2.0","id":40,"method":"session/request_permission","params":{"sessionId":"agy-session","options":[]}}` + "\n")
+  denial, has_denial := agy_line()
+  if !has_denial || !strings.contains(denial, `"id":40`) || !strings.contains(denial, `"outcome":"cancelled"`) { _exit(93) }
+ }
+ if mode == "wrong-session" { send(agy_update("agy-old", "bad")) }
+ send(agy_update("agy-session", "Hello"))
+ if version == "2" {
+  send(`{"jsonrpc":"2.0","id":4,"result":{}}` + "\n" + `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-session","update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}}}` + "\n")
+ } else { send(`{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}` + "\n") }
+}
+
 held_wire_bytes: int
 held_wire_bounded: bool
 send :: proc(s: string) {
@@ -125,6 +234,8 @@ main :: proc() {
   send(`,"agentCapabilities":{"loadSession":true}}}` + "\n")
  }
  if version == "99" { if read(0, &input_buffer[0], 1) > 0 { _exit(95) }; return }
+ // A scenario file in the working directory selects the Antigravity peer.
+ if mode := agy_mode(); mode != "" { agy_session(mode, version); return }
  session := line()
  if !strings.contains(session, `"method":"session/new"`) && !strings.contains(session, `"method":"session/load"`) { _exit(95) }
  if strings.contains(session, `"method":"session/load"`) {

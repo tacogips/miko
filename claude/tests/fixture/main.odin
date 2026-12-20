@@ -108,8 +108,17 @@ check_argv :: proc(name: string) {
 	} else if name == "model_override" {
 		expected_model = "override-2"
 	}
+	// Effort scenarios fix the model and require exactly one trailing
+	// "--effort medium" pair after the model pair.
+	medium := name == "effort_medium" || name == "effort_medium_same_override"
+	if medium {
+		expected_model = "claude-test-1"
+	}
 	want := len(FIXED) + 1
 	if expected_model != "" {
+		want += 2
+	}
+	if medium {
 		want += 2
 	}
 	if len(args) != want || len(args[0]) == 0 || args[0][0] != '/' {
@@ -121,7 +130,20 @@ check_argv :: proc(name: string) {
 		}
 	}
 	if expected_model != "" {
-		if args[want - 2] != "--model" || args[want - 1] != expected_model {
+		at := want - 2
+		if medium {
+			at = want - 4
+			if args[want - 2] != "--effort" || args[want - 1] != "medium" {
+				exit(97)
+			}
+		}
+		if args[at] != "--model" || args[at + 1] != expected_model {
+			exit(97)
+		}
+	}
+	// No other effort switch may appear anywhere, in any scenario.
+	for arg, i in args {
+		if i > 0 && arg == "--effort" && !(medium && i == want - 2) {
 			exit(97)
 		}
 	}
@@ -219,7 +241,7 @@ main :: proc() {
 	check_stdin(name)
 
 	switch name {
-	case "ok", "model", "model_override", "system_unicode":
+	case "ok", "model", "model_override", "system_unicode", "effort_medium", "effort_medium_same_override":
 		normal_flow()
 	case "chunky":
 		text := F_INIT + "\n" + F_THINK + "\n" + F_HEL + "\n" + F_LO + "\n" + F_ASSISTANT + "\n" + F_RESULT + "\n"

@@ -52,7 +52,10 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 
 prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink: agent.Event_Sink, cancel: agent.Cancel, scratch: mem.Allocator) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
  h := (^Handle)(handle)
- if h == nil || !start_prompt(&h.state) { return {}, {kind = .Internal, message = "invalid ACP prompt state"} }
+ if h == nil { return {}, {kind = .Internal, message = "invalid ACP prompt state"} }
+ // The selection requirement latches before the prompt is marked started.
+ if h.config.vendor == .Antigravity && !require_selection(&h.state) { return {}, {kind = .Internal, message = "invalid ACP selection state"} }
+ if !start_prompt(&h.state) { return {}, {kind = .Internal, message = "invalid ACP prompt state"} }
  if e := validate(h.options, h.config, input); e.kind != .None { return {}, e }
  if !freeze_handoff(h.options.handoff) { return {}, {kind = .InvalidParams, message = "handoff unavailable"} }
  defer finish_handoff(h.options.handoff, err.kind == .None, unknown_outcome(h.state))
@@ -95,7 +98,11 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
  if alloc_err != nil { return {}, {kind = .OutOfMemory} }
  stream.owner = &owner
  result, err = exchange(stream, &h.state, h.config, h.options, blocks[:count], h.deadline, sink, cancel, h.alloc)
- if err.kind != .None { err.unknown_outcome = unknown_outcome(h.state); _ = abort_prompt(&h.state) }
+ if err.kind != .None {
+  if h.state.required && !h.state.selected { _ = record_selection(&h.state, false) }
+  err.unknown_outcome = unknown_outcome(h.state)
+  _ = abort_prompt(&h.state)
+ }
  return
 }
 

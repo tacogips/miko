@@ -74,12 +74,12 @@ run = '''
 set -eu
 mkdir -p .raven
 work="$RAVEN_RUN_DIR"
-mkdir "$work/ok" "$work/ignore_term"
+mkdir "$work/ok" "$work/ignore_term" "$work/effort_medium"
 odin build claude/tests/fixture -vet -out:"$work/claude-fixture"
 for mode in none speed; do
   odin test claude -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/claude-tests"
   odin build tests/process -vet -o:"$mode" -out:"$work/consumer"
-  python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/claude-fixture" "$work/ok" "$work/ignore_term"
+  python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/claude-fixture" "$work/ok" "$work/ignore_term" "$work/effort_medium"
 done
 '''
 
@@ -94,7 +94,7 @@ run = [
 ]
 
 [tasks."verify:claude"]
-depends = ["build:raven"]
+depends = ["build:raven", "test:process"]
 run = [
   ".raven/raven lean prove claude/proofs/Claude.lean",
   ".raven/raven quint check claude/driver.qnt",
@@ -228,10 +228,15 @@ odin build acp/replay -vet -out:"$RAVEN_RUN_DIR/acp-replay"
 quint test acp/exposure.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$RAVEN_RUN_DIR/{test}.itf.json"
 test -s "$RAVEN_RUN_DIR/exposure_run.itf.json"
 test -s "$RAVEN_RUN_DIR/completion_run.itf.json"
-"$RAVEN_RUN_DIR/acp-replay" "$RAVEN_RUN_DIR/exposure_run.itf.json" "$RAVEN_RUN_DIR/completion_run.itf.json"
+test -s "$RAVEN_RUN_DIR/selection_run.itf.json"
+test -s "$RAVEN_RUN_DIR/refusal_run.itf.json"
+"$RAVEN_RUN_DIR/acp-replay" "$RAVEN_RUN_DIR/exposure_run.itf.json" "$RAVEN_RUN_DIR/completion_run.itf.json" "$RAVEN_RUN_DIR/selection_run.itf.json" "$RAVEN_RUN_DIR/refusal_run.itf.json"
 python3 acp/tests/replay_mutations.py "$RAVEN_RUN_DIR/acp-replay" "$RAVEN_RUN_DIR"
 RAVEN_RUNNER=acp/replay .raven/raven quint test acp/exposure.qnt safe 100 30 12345
 odin build acp/tests/fixture -vet -out:"$RAVEN_RUN_DIR/acp-fixture"
-odin build acp/tests/consumer -vet -out:"$RAVEN_RUN_DIR/acp-consumer"
-"$RAVEN_RUN_DIR/acp-consumer" "$RAVEN_RUN_DIR/acp-fixture" "$RAVEN_RUN_DIR"
+for mode in none speed; do
+  odin build acp/tests/consumer -vet -o:"$mode" -out:"$RAVEN_RUN_DIR/acp-consumer-$mode"
+  mkdir "$RAVEN_RUN_DIR/consumer-$mode"
+  "$RAVEN_RUN_DIR/acp-consumer-$mode" "$RAVEN_RUN_DIR/acp-fixture" "$RAVEN_RUN_DIR/consumer-$mode"
+done
 '''

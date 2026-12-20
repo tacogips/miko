@@ -7,6 +7,8 @@ runner, directory = sys.argv[1], pathlib.Path(sys.argv[2])
 for trace, op, field in (
     ("exposure_run", "write", "exposed"),
     ("completion_run", "finish", "terminal"),
+    ("selection_run", "select", "selected"),
+    ("refusal_run", "select", "refused"),
 ):
     source = directory / (trace + ".itf.json")
     data = json.loads(source.read_text())

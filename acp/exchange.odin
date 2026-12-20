@@ -52,6 +52,7 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
  output := Output_State{allocator = a}
  load_allowed := false
  models := false
+ selection := Selection.Unsupported
  id: u64 = 0
  for phase in 0..<4 {
   kind: Request_Kind
@@ -62,13 +63,18 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
    if session != "" { if !config.session_reuse || !load_allowed { return {}, {kind = .UnsupportedCapability, message = "ACP load not authorized"} }; kind = .Load }
   case 2:
    if default_model(config.vendor, config.model) { continue }
-   if !models { if config.vendor == .OpenCodeAcp || config.vendor == .MuseAcp { continue }; return {}, {kind = .UnsupportedCapability, message = "ACP model selection unavailable"} }
+   if config.vendor == .Antigravity {
+    // Only explicit new/load evidence authorizes selection; nothing is sent otherwise.
+    if e := selection_error(selection); e.kind != .None { return {}, e }
+    kind = .Set_Model
+   } else if !models { if config.vendor == .OpenCodeAcp || config.vendor == .MuseAcp { continue }; return {}, {kind = .UnsupportedCapability, message = "ACP model selection unavailable"} }
    kind = .Set_Model
   case 3:
    kind = .Prompt
   }
   // Bytes already received before this request cannot be its reply.
   if e := validate_read_ahead(s, deadline, cancel, a); e.kind != .None { e.unknown_outcome = unknown_outcome(state^); return {}, e }
+  if kind == .Prompt && !may_write_prompt(state^) { return {}, {kind = .Internal, message = "ACP prompt before model selection"} }
   id += 1
   prompt_blocks := blocks
   if kind == .Prompt {
@@ -198,12 +204,18 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
     if !exists || !good || len(sid) > 1024 || strings.trim_space(sid) == "" { return {}, {kind = .Protocol, message = "invalid ACP session"} }
     session = fmt.aprintf("%s", sid, allocator = a)
     _, models = wire.json_get(env.body, "models")
+    if config.vendor == .Antigravity { selection = selection_evidence(env.body, config.model) }
    case .Load:
     if env.body.kind != .Null && env.body.kind != .Object { return {}, {kind = .Protocol, message = "invalid ACP load result"} }
     sid, exists, good := wire.json_string(env.body, "sessionId")
     if !good || (exists && sid != session) { return {}, {kind = .Protocol, message = "ACP session mismatch"} }
     _, models = wire.json_get(env.body, "models")
+    if config.vendor == .Antigravity { selection = selection_evidence(env.body, config.model) }
    case .Set_Model:
+    if config.vendor == .Antigravity {
+     if !selection_ack(env.body, session, config.model) { return {}, {kind = .Protocol, message = "invalid ACP model acknowledgement"} }
+     if !record_selection(state, true) { return {}, {kind = .Internal, message = "ACP selection state"} }
+    }
     if env.body.kind != .Object && env.body.kind != .Null { return {}, {kind = .Protocol, message = "invalid ACP model result"} }
    case .Prompt:
     usage, has_usage := wire.json_get(env.body, "usage")

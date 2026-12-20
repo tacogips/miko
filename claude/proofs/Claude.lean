@@ -211,7 +211,66 @@ theorem reap_or_release_needs_live {o p : Own} (st : OStep o p)
   unfold ownLive
   cases st <;> simp_all <;> omega
 
+-- Authorized effort and argument-vector layout (claude/options.odin,
+-- claude/request.odin `argv_layout`). Scope: natural-number layout arithmetic and
+-- the effort whitelist only; the byte-exact argv is asserted by the Odin tests.
+
+inductive Effort where
+  | unset | none | low | medium | high | xhigh | max
+
+/-- Only Unset and Medium are authorized. -/
+def authorizedEffort : Effort → Bool
+  | .unset => true
+  | .medium => true
+  | _ => false
+
+theorem authorized_effort_iff (e : Effort) :
+    authorizedEffort e = true ↔ (e = .unset ∨ e = .medium) := by
+  cases e <;> simp [authorizedEffort]
+
+/-- Layout: entries and bytes of argv for a fixed prefix, an optional model pair
+and an optional effort pair. `ptr` is the pointer width; the effort pair adds
+`--effort` (8) and `medium` (6) with their NULs plus two pointers. -/
+def pairEntries : Bool → Nat
+  | true => 2
+  | false => 0
+def effortBytes (ptr : Nat) : Bool → Nat
+  | true => 8 + 1 + 6 + 1 + 2 * ptr
+  | false => 0
+def layoutEntries (base : Nat) (model medium : Bool) : Nat :=
+  base + pairEntries model + pairEntries medium
+def layoutBytes (base modelBytes ptr : Nat) (medium : Bool) : Nat :=
+  base + modelBytes + effortBytes ptr medium
+
+theorem medium_adds_two_entries (base : Nat) (model : Bool) :
+    layoutEntries base model true = layoutEntries base model false + 2 := by
+  have h1 : layoutEntries base model true = base + pairEntries model + 2 := rfl
+  have h2 : layoutEntries base model false = base + pairEntries model + 0 := rfl
+  omega
+
+theorem medium_adds_sixteen_string_bytes_and_two_pointers (base m ptr : Nat) :
+    layoutBytes base m ptr true = layoutBytes base m ptr false + 16 + 2 * ptr := by
+  have h1 : layoutBytes base m ptr true = base + m + (8 + 1 + 6 + 1 + 2 * ptr) := rfl
+  have h2 : layoutBytes base m ptr false = base + m + 0 := rfl
+  omega
+
+/-- Unset is byte-identical to the legacy layout (no effort contribution). -/
+theorem unset_layout_unchanged (base m ptr : Nat) :
+    layoutBytes base m ptr false = base + m := rfl
+
+/-- A fixed model's layout is monotone in the model length, so the exact
+configured model length used at open bounds every launch with that model. -/
+theorem layout_monotone_in_model (base m n ptr : Nat) (medium : Bool) (h : m ≤ n) :
+    layoutBytes base m ptr medium ≤ layoutBytes base n ptr medium := by
+  unfold layoutBytes
+  omega
+
 -- Boundary vectors mirrored by wire/bounds_test.odin and claude/bounds_test.odin.
+example : authorizedEffort .medium = true := by decide
+example : authorizedEffort .none = false := by decide
+example : authorizedEffort .max = false := by decide
+example : layoutEntries 14 true true = 18 := by decide
+example : layoutBytes 100 10 8 true = 142 := by decide
 example : acceptCount 0 0 0 = some 0 := by decide
 example : acceptCount 3 2 5 = some 5 := by decide
 example : acceptCount 3 3 5 = none := by decide

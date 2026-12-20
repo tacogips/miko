@@ -86,8 +86,17 @@ Use a terminal Claude result and process status for that distinction.
   terminators at 128 KiB and entries at 256 before allocating OS copies.
 * Reject with .UnsupportedCapability any arguments, provider_name,
   base_url, api_key_env, resume ID, reuse, web search, tool policy other
-  than .NoTools, permission mode other than .None, or effort other than
-  .Unset, including .None. Prompt checks model, nonblank UTF-8 text and
+  than .NoTools, permission mode other than .None, or effort outside the
+  whitelist {.Unset, .Medium}, including .None and invalid enum bytes.
+  .Medium requires a concrete validated configured model, rejects a
+  differing model_override and appends exactly one "--effort medium" pair
+  after the optional model pair; .Unset argv is unchanged. effort_override
+  must be .Unset. One shared layout calculation (argv_layout) serves open,
+  PATH and absolute-executable preflight and build_argv: Medium adds two
+  entries, 16 string bytes with NULs and two pointers. Unset budgets the
+  128-byte maximum model at open, Medium the exact configured model. A CLI
+  rejection is never retried without the switch; real CLI acceptance of
+  --effort is unverified. Prompt checks model, nonblank UTF-8 text and
   encoded size before spawn. Reject images, schema and effort overrides
   explicitly, even in mixed input. Never silently omit requested features.
 * Core validates common fields, serializes attempts, owns backoff (nil

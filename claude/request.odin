@@ -171,34 +171,64 @@ build_request :: proc(h: ^Handle, input: agent.Turn_Input, a: mem.Allocator) -> 
 
 // --- argument vector -----------------------------------------------------------
 
-// argv_entries is the number of argv entries (excluding the terminator).
-argv_entries :: proc(with_model: bool) -> int {
-	return 1 + len(FIXED_ARGS) + (2 if with_model else 0)
+// EFFORT_FLAG and EFFORT_MEDIUM are the only effort switch this driver can
+// emit: one pair, after the optional model pair, for Effort.Medium only.
+EFFORT_FLAG :: "--effort"
+EFFORT_MEDIUM :: "medium"
+
+// Layout is the single layout calculation behind open-time preflight, PATH
+// component checks, absolute executable checks and argv construction.
+Layout :: struct {
+	entries: int, // argv entries, excluding the terminator
+	bytes:   int, // argv storage: strings with NULs, pointers and terminator
 }
 
-// argv_storage_bytes is the storage of the argument vector: each string with
-// its NUL and pointer, plus the terminating pointer. model_len 0 omits the
-// --model pair. It is the single formula behind both the open-time preflight
-// and build_argv.
-argv_storage_bytes :: proc(exe_len, model_len: int) -> int {
-	bytes := exe_len + 1 + size_of(cstring)
+// argv_layout sizes the argument vector. model_len 0 omits the --model pair;
+// medium adds exactly the --effort medium pair.
+argv_layout :: proc(exe_len, model_len: int, medium: bool) -> Layout {
+	l := Layout{entries = 1 + len(FIXED_ARGS), bytes = exe_len + 1 + size_of(cstring)}
 	for arg in FIXED_ARGS {
-		bytes += len(arg) + 1 + size_of(cstring)
+		l.bytes += len(arg) + 1 + size_of(cstring)
 	}
 	if model_len > 0 {
-		bytes += len("--model") + 1 + model_len + 1 + 2 * size_of(cstring)
+		l.entries += 2
+		l.bytes += len("--model") + 1 + model_len + 1 + 2 * size_of(cstring)
 	}
-	return bytes + size_of(cstring) // argv terminator
+	if medium {
+		l.entries += 2
+		l.bytes += len(EFFORT_FLAG) + 1 + len(EFFORT_MEDIUM) + 1 + 2 * size_of(cstring)
+	}
+	l.bytes += size_of(cstring) // argv terminator
+	return l
+}
+
+// argv_entries is the number of argv entries (excluding the terminator).
+argv_entries :: proc(with_model: bool, medium := false) -> int {
+	return argv_layout(0, 1 if with_model else 0, medium).entries
+}
+
+// argv_storage_bytes is the storage of the argument vector. model_len 0 omits
+// the --model pair.
+argv_storage_bytes :: proc(exe_len, model_len: int, medium := false) -> int {
+	return argv_layout(exe_len, model_len, medium).bytes
 }
 
 // build_argv assembles argv (argv[0] is the executable path). The selected
-// model is appended only when nonempty.
+// model is appended only when nonempty; --effort medium only for Medium.
 build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cstring, err: agent.Agent_Error) {
-	entries := argv_entries(model != "")
+	medium := h.effort == .Medium
+	if h.effort != .Unset && !medium {
+		return nil, make_error(.UnsupportedCapability, 0, "unsupported effort")
+	}
+	if medium && (model == "" || model != h.model) {
+		return nil, make_error(.InvalidParams, 0, "medium effort requires the configured model")
+	}
+	layout := argv_layout(len(string(h.exe)), len(model), medium)
+	entries := layout.entries
 	if entries + h.env_count > process.ARG_ENV_ENTRY_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "too many arguments")
 	}
-	if argv_storage_bytes(len(string(h.exe)), len(model)) + h.env_bytes > process.ARG_ENV_BYTES_LIMIT {
+	if layout.bytes + h.env_bytes > process.ARG_ENV_BYTES_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "arguments exceed the size limit")
 	}
 	vec, verr := make([]cstring, entries + 1, a)
@@ -219,6 +249,16 @@ build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cst
 	if model != "" {
 		flag, fok := process.to_cstr("--model", a)
 		value, vok := process.to_cstr(model, a)
+		if !fok || !vok {
+			return nil, make_error(.OutOfMemory, 0, "")
+		}
+		vec[n] = flag
+		vec[n + 1] = value
+		n += 2
+	}
+	if medium {
+		flag, fok := process.to_cstr(EFFORT_FLAG, a)
+		value, vok := process.to_cstr(EFFORT_MEDIUM, a)
 		if !fok || !vok {
 			return nil, make_error(.OutOfMemory, 0, "")
 		}

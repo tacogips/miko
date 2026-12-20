@@ -113,9 +113,230 @@ held_prefix_event :: proc(ctx: rawptr, event: a.Event) -> bool {
  return true
 }
 
+// Antigravity scenarios. Each uses a fresh working directory holding the peer
+// script, so markers written by the synthetic peer never carry over.
+agy_counter := 0
+agy_case :: proc(mode: string, version: u32, reuse := false) -> (cfg: a.Session_Config, dir: string) {
+ agy_counter += 1
+ dir = fmt.aprintf("%s/agy-%d", os.args[2], agy_counter)
+ assert(os.make_directory(dir) == nil)
+ assert(os.write_entire_file(fmt.aprintf("%s/agy.mode", dir), mode) == nil)
+ cfg = a.default_config(.Antigravity)
+ cfg.executable = os.args[1]
+ cfg.working_dir = dir
+ cfg.model = "agy-granted"
+ cfg.retry.max_attempts = 1
+ if reuse { cfg.vendor_session_id = "agy-session"; cfg.session_reuse = true }
+ return
+}
+agy_marker :: proc(dir, name: string) -> bool { return os.exists(fmt.aprintf("%s/%s", dir, name)) }
+count_stale :: proc(ctx: rawptr, event: a.Event) -> bool {
+ if event.kind == .TextDelta || event.kind == .ResponseSnapshot || event.kind == .ThinkingDelta {
+  if len(event.text) >= 5 && (event.text[:5] == "stale" || event.text == "bad") { (^int)(ctx)^ += 1 }
+ }
+ return true
+}
+
+agy_tests :: proc() {
+ // Successful turns in both wire versions, new and load, with successive grants
+ // A and B. The peer rejects any selection that is not this turn's grant, and
+ // grant B is already the peer's current model but is still selected.
+ for version in ([]u32{1, 2}) {
+  for reuse in ([]bool{false, true}) {
+   for grant in ([]string{"agy-granted", "agy-other"}) {
+    mode := "ok" if grant == "agy-granted" else "ok-b"
+    cfg, dir := agy_case(mode, version, reuse)
+    cfg.model = grant
+    options := acp.Options{wire_version=version, turn_ms=3000, model_grant=grant}
+    fds := open_descriptors()
+    out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {}, {}, context.allocator)
+    if out.err.kind != .None || out.close_error.kind != .None || out.attempts != 1 { fmt.eprintln("agy ok turn:", out.err, out.close_error, out.attempts, mode, version, reuse) }
+    assert(out.err.kind == .None && out.close_error.kind == .None && out.attempts == 1)
+    assert(out.result.result_text == "Hello" && out.result.vendor_session_id == "agy-session")
+    assert(agy_marker(dir, "agy.set-model-seen") && agy_marker(dir, "agy.prompted") && !agy_marker(dir, "agy.prompt-seen"))
+    assert_reaped(fds)
+    a.free_outcome(&out, context.allocator)
+   }
+  }
+ }
+ // The configured model and an identical turn override are accepted.
+ {
+  cfg, dir := agy_case("ok", 1)
+  options := acp.Options{wire_version=1, turn_ms=3000, model_grant="agy-granted"}
+  out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello", model_override="agy-granted"}, {}, {}, context.allocator)
+  assert(out.err.kind == .None && agy_marker(dir, "agy.prompted"))
+  a.free_outcome(&out, context.allocator)
+ }
+ // Selection failures: the client sends zero prompt bytes, the outcome stays
+ // known, nothing is retried and the child is reaped.
+ Failure :: struct { mode: string, kind: a.Error_Kind, selected: bool, reuse: bool }
+ failures := [?]Failure{
+  {"no-models", .UnsupportedCapability, false, false},
+  {"empty-models", .UnsupportedCapability, false, false},
+  {"current-only", .UnsupportedCapability, false, false},
+  {"not-listed", .UnsupportedCapability, false, true},
+  {"malformed-list", .Protocol, false, false},
+  {"duplicate-listing", .Protocol, false, false},
+  {"wrong-load-id", .Protocol, false, true},
+  {"early-reply", .Protocol, false, false},
+  {"reject", .Protocol, true, false},
+  {"echo-model", .Protocol, true, false},
+  {"echo-session", .Protocol, true, false},
+  {"wrong-ack-id", .Protocol, true, false},
+  {"malformed-ack", .Protocol, true, false},
+  {"duplicate-ack", .Protocol, true, false},
+ }
+ for f in failures {
+  for version in ([]u32{1, 2}) {
+   cfg, dir := agy_case(f.mode, version, f.reuse)
+   options := acp.Options{wire_version=version, turn_ms=3000, model_grant="agy-granted"}
+   fds := open_descriptors()
+   out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {}, {}, context.allocator)
+   assert(out.err.kind == f.kind && !out.err.unknown_outcome)
+   assert(out.attempts == 1 && out.close_error.kind == .None && out.result.result_text == "")
+   assert(agy_marker(dir, "agy.launched") && !agy_marker(dir, "agy.prompt-seen") && !agy_marker(dir, "agy.prompted"))
+   if !f.selected && f.mode != "early-reply" { assert(!agy_marker(dir, "agy.set-model-seen")) }
+   if f.selected { assert(agy_marker(dir, "agy.set-model-seen")) }
+   assert_reaped(fds)
+   a.free_outcome(&out, context.allocator)
+  }
+ }
+ // EOF and a stalled peer during selection are known failures with no prompt.
+ {
+  cfg, dir := agy_case("eof", 1)
+  options := acp.Options{wire_version=1, turn_ms=3000, model_grant="agy-granted"}
+  fds := open_descriptors()
+  out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {}, {}, context.allocator)
+  assert(out.err.kind != .None && !out.err.unknown_outcome && out.attempts == 1)
+  assert(agy_marker(dir, "agy.set-model-seen") && !agy_marker(dir, "agy.prompted") && !agy_marker(dir, "agy.prompt-seen"))
+  assert_reaped(fds)
+  a.free_outcome(&out, context.allocator)
+ }
+ {
+  cfg, dir := agy_case("stall", 1)
+  options := acp.Options{wire_version=1, turn_ms=300, grace_ms=100, reap_ms=1000, model_grant="agy-granted"}
+  fds := open_descriptors()
+  out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {}, {}, context.allocator)
+  assert(out.err.kind == .Transport && out.err.code == acp.TIMEOUT_CODE && !out.err.unknown_outcome)
+  assert(out.attempts == 1 && out.close_error.kind == .None)
+  assert(!agy_marker(dir, "agy.prompted") && !agy_marker(dir, "agy.prompt-seen"))
+  assert_reaped(fds)
+  a.free_outcome(&out, context.allocator)
+ }
+ // Cancellation during selection, once the peer holds the selection request.
+ {
+  cfg, dir := agy_case("cancel", 1)
+  options := acp.Options{wire_version=1, turn_ms=3000, grace_ms=1000, reap_ms=1000, model_grant="agy-granted"}
+  state := Peer_Cancel{ready=fmt.aprintf("%s/agy.ready", dir), proceed=fmt.aprintf("%s/agy.proceed", dir)}
+  fds := open_descriptors()
+  out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {}, {ctx=&state, requested=cancel_when_ready}, context.allocator)
+  assert(state.requested && out.err.kind == .Cancelled && !out.err.unknown_outcome)
+  assert(out.attempts == 1 && out.close_error.kind == .None)
+  assert(!agy_marker(dir, "agy.prompted") && !agy_marker(dir, "agy.prompt-seen"))
+  assert_reaped(fds)
+  a.free_outcome(&out, context.allocator)
+ }
+ // Cancelled before launch: no child at all.
+ {
+  cfg, dir := agy_case("ok", 1)
+  options := acp.Options{wire_version=1, turn_ms=3000, model_grant="agy-granted"}
+  out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {}, {requested=cancel_now}, context.allocator)
+  assert(out.err.kind == .Cancelled && !agy_marker(dir, "agy.launched"))
+  a.free_outcome(&out, context.allocator)
+ }
+ // Invalid local grants, overrides, effort and permissions never launch.
+ Local :: struct { name: string, kind: a.Error_Kind }
+ locals := [?]Local{
+  {"grant-mismatch", .UnsupportedCapability}, {"grant-empty", .UnsupportedCapability},
+  {"grant-blank", .UnsupportedCapability}, {"model-empty", .UnsupportedCapability},
+  {"model-normalized", .UnsupportedCapability}, {"override-conflict", .InvalidParams},
+  {"effort-medium", .UnsupportedCapability}, {"effort-high", .UnsupportedCapability},
+  {"effort-invalid", .InvalidParams}, // rejected by run_turn before the driver
+  {"effort-override", .UnsupportedCapability},
+  {"permissions-ask", .UnsupportedCapability}, {"tools", .UnsupportedCapability},
+  {"arguments", .UnsupportedCapability}, {"environment", .UnsupportedCapability},
+  {"reuse-without-flag", .InvalidParams},
+ }
+ for local in locals {
+  cfg, dir := agy_case("ok", 1)
+  options := acp.Options{wire_version=1, turn_ms=3000, model_grant="agy-granted"}
+  input := a.Turn_Input{prompt="agy-hello"}
+  switch local.name {
+  case "grant-mismatch": options.model_grant = "agy-other"
+  case "grant-empty": options.model_grant = ""; cfg.model = ""
+  case "grant-blank": options.model_grant = " "; cfg.model = " "
+  case "model-empty": cfg.model = ""
+  case "model-normalized": cfg.model = "Agy-Granted"
+  case "override-conflict": input.model_override = "agy-other"
+  case "effort-medium": cfg.effort = .Medium
+  case "effort-high": input.effort_override = .High
+  case "effort-invalid": cfg.effort = a.Effort(99)
+  case "effort-override": input.effort_override = .Medium
+  case "permissions-ask": cfg.permissions = .Ask
+  case "tools": cfg.tool_policy = .ShellReadonly
+  case "arguments": cfg.arguments = []string{"--model", "agy-granted"}
+  case "environment": cfg.extra_env = []a.Env_Entry{{"AGY_MODEL", "agy-granted"}}
+  case "reuse-without-flag": cfg.vendor_session_id = "agy-session"
+  }
+  out := a.run_turn(acp.driver(&options), cfg, input, {}, {}, context.allocator)
+  assert(out.err.kind == local.kind && !out.err.unknown_outcome)
+  assert(!agy_marker(dir, "agy.launched"))
+  a.free_outcome(&out, context.allocator)
+ }
+ // Old-session updates in the selection window contribute no output.
+ {
+  cfg, dir := agy_case("stale-updates", 2)
+  options := acp.Options{wire_version=2, turn_ms=3000, model_grant="agy-granted"}
+  stale := 0
+  out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {ctx=&stale, emit=count_stale}, {}, context.allocator)
+  assert(out.err.kind == .None && out.result.result_text == "Hello" && stale == 0 && agy_marker(dir, "agy.prompted"))
+  a.free_outcome(&out, context.allocator)
+ }
+ // An old-session update during the prompt is a protocol failure whose outcome
+ // is uncertain: the prompt was written and is never retried automatically.
+ {
+  cfg, dir := agy_case("wrong-session", 1)
+  cfg.retry.max_attempts = 3
+  options := acp.Options{wire_version=1, turn_ms=3000, model_grant="agy-granted"}
+  stale := 0
+  out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {ctx=&stale, emit=count_stale}, {}, context.allocator)
+  assert(out.err.kind == .Protocol && out.err.unknown_outcome && out.attempts == 1 && stale == 0)
+  assert(out.result.result_text == "" && agy_marker(dir, "agy.prompted"))
+  a.free_outcome(&out, context.allocator)
+ }
+ // Permission requests are denied noninteractively and reported.
+ for version in ([]u32{1, 2}) {
+  cfg, dir := agy_case("permission", version)
+  options := acp.Options{wire_version=version, turn_ms=3000, model_grant="agy-granted"}
+  denied := 0
+  out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {ctx=&denied, emit=count_denied}, {}, context.allocator)
+  assert(out.err.kind == .None && out.result.result_text == "Hello" && denied == 1 && agy_marker(dir, "agy.prompted"))
+  a.free_outcome(&out, context.allocator)
+ }
+ // A one-shot handoff is delivered only after the selection was acknowledged.
+ {
+  cfg, dir := agy_case("handoff", 2)
+  handoff := acp.Handoff{text="agy-handoff-marker"}
+  options := acp.Options{wire_version=2, turn_ms=3000, model_grant="agy-granted", handoff=&handoff}
+  out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {}, {}, context.allocator)
+  assert(out.err.kind == .None && handoff.status == .Delivered && agy_marker(dir, "agy.prompted"))
+  a.free_outcome(&out, context.allocator)
+ }
+ // A refused selection consumes the frozen handoff without delivering it.
+ {
+  cfg, dir := agy_case("reject", 2)
+  handoff := acp.Handoff{text="agy-handoff-marker"}
+  options := acp.Options{wire_version=2, turn_ms=3000, model_grant="agy-granted", handoff=&handoff}
+  out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {}, {}, context.allocator)
+  assert(out.err.kind == .Protocol && handoff.status == .Closed && !agy_marker(dir, "agy.prompt-seen"))
+  a.free_outcome(&out, context.allocator)
+ }
+}
+
 main :: proc() {
  assert(len(os.args) == 3)
  assert(setenv("RIELA_TEST_CANARY", "synthetic-parent-secret", 1) == 0)
+ agy_tests()
  for vendor in ([]a.Vendor{.CursorAcp, .KiroAcp, .OpenCodeAcp, .MuseAcp}) {
   for version in ([]u32{1, 2}) {
    options := acp.Options{wire_version=version, turn_ms=3000}
@@ -310,10 +531,11 @@ main :: proc() {
  a.free_outcome(&duplex, context.allocator)
  stall_prefix: string = "stall-writer:"
  copy(large[:], transmute([]u8)stall_prefix)
- stalled_write_options := acp.Options{wire_version=1, turn_ms=200, grace_ms=100, reap_ms=1000}
+ stalled_write_options := acp.Options{wire_version=1, turn_ms=2000, grace_ms=100, reap_ms=1000}
  stalled_write_fds := open_descriptors()
  stalled_write := a.run_turn(acp.driver(&stalled_write_options), cfg, {prompt=string(large)}, {}, {}, context.allocator)
  assert(stalled_write.err.kind == .Transport && stalled_write.err.code == acp.TIMEOUT_CODE)
+ if !(stalled_write.err.unknown_outcome && stalled_write.attempts == 1 && stalled_write.close_error.kind == .None) { fmt.eprintln("stalled write:", stalled_write.err, stalled_write.close_error, stalled_write.attempts) }
  assert(stalled_write.err.unknown_outcome && stalled_write.attempts == 1 && stalled_write.close_error.kind == .None)
  assert_reaped(stalled_write_fds)
  a.free_outcome(&stalled_write, context.allocator)

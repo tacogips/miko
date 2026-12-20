@@ -24,7 +24,25 @@ Handoff :: struct {
 // A single open owns at most one prompt. Exposure latches after a positive write.
 State :: struct {
  prompted, exposed, accepted, terminal, aborted, closed: bool,
+ // Explicit model selection (Antigravity): required, then acknowledged or refused.
+ required, selected, refused: bool,
 }
+
+// A profile that requires selection latches that fact before any request.
+require_selection :: proc(s: ^State) -> bool {
+ if s.closed || s.prompted || s.required { return false }
+ s.required = true
+ return true
+}
+// Records the correlated outcome of the single selection request.
+record_selection :: proc(s: ^State, acknowledged: bool) -> bool {
+ if !s.required || s.exposed || s.selected || s.refused || s.closed { return false }
+ if acknowledged { s.selected = true } else { s.refused = true }
+ return true
+}
+// Prompt bytes may be written only for a profile that needs no selection or
+// after its selection was acknowledged.
+may_write_prompt :: proc(s: State) -> bool { return !s.required || (s.selected && !s.refused) }
 start_prompt :: proc(s: ^State) -> bool {
  if s.closed || s.prompted { return false }
  s.prompted = true
@@ -56,11 +74,13 @@ close_state :: proc(s: ^State) -> bool {
 unknown_outcome :: proc(s: State) -> bool { return s.exposed && !s.terminal }
 
 supported_profile :: proc(v: agent.Vendor) -> bool {
- return v == .CursorAcp || v == .KiroAcp || v == .OpenCodeAcp || v == .MuseAcp
+ return v == .CursorAcp || v == .KiroAcp || v == .OpenCodeAcp || v == .MuseAcp || v == .Antigravity
 }
 
-// Only a profile's own sentinel denotes its default model.
+// Only a profile's own sentinel denotes its default model. Antigravity has no
+// default route: every turn needs an exactly granted, explicitly selected model.
 default_model :: proc(v: agent.Vendor, model: string) -> bool {
+ if v == .Antigravity { return false }
  return model == "" || (v == .OpenCodeAcp && model == "opencode") || (v == .MuseAcp && model == "muse")
 }
 
@@ -83,6 +103,10 @@ validate :: proc(o: ^Options, c: agent.Session_Config, input: agent.Turn_Input) 
  if !process.valid_text(input.prompt) || !process.valid_text(input.model_override) || !process.valid_text(c.model) {
   return {kind = .InvalidParams, message = "invalid ACP prompt or model"}
  }
+ // No ACP profile implements reasoning effort: never faked or forwarded.
+ if input.effort_override != .Unset || c.effort != .Unset {
+  return {kind = .UnsupportedCapability, message = "ACP does not implement reasoning effort"}
+ }
  if len(input.images) != 0 || input.output_schema_json != "" || input.effort_override != .Unset || c.effort != .Unset || c.permissions != .None || c.tool_policy != .NoTools || c.web_search || c.system_prompt != "" || c.base_url != "" || c.provider_name != "" || c.api_key_env != "" {
   return {kind = .UnsupportedCapability, message = "unsupported ACP configuration"}
  }
@@ -99,6 +123,12 @@ validate :: proc(o: ^Options, c: agent.Session_Config, input: agent.Turn_Input) 
  }
  if input.model_override != "" && input.model_override != c.model {
   return {kind = .InvalidParams, message = "conflicting ACP model override"}
+ }
+ if c.vendor == .Antigravity {
+  // Byte-exact, nonblank grant; no sentinel, normalization or default bypass.
+  if o.model_grant == "" || strings.trim_space(o.model_grant) == "" || !process.valid_text(o.model_grant) || c.model != o.model_grant {
+   return {kind = .UnsupportedCapability, message = "ACP model is not granted"}
+  }
  }
  if (c.vendor == .OpenCodeAcp || c.vendor == .MuseAcp) && !default_model(c.vendor, c.model) && c.model != o.model_grant {
   return {kind = .UnsupportedCapability, message = "ACP model is not granted"}
