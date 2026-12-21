@@ -66,11 +66,15 @@ encode_request :: proc(kind: Request_Kind, id: u64, session, cwd, model: string,
   if prompt_size(id, session, blocks) > FRAME_LIMIT { return "", false }
   method = "session/prompt"
   sid, e := json.marshal(session, {}, a); if e != nil { return "", false }
-  parts := make([dynamic]string, 0, len(blocks), a)
+  parts, parts_err := make([dynamic]string, 0, len(blocks), a)
+  if parts_err != nil { return "", false }
   for block in blocks {
    if len(block) > FRAME_LIMIT { return "", false }
    b, err := json.marshal(block, {}, a); if err != nil { return "", false }
-   append(&parts, fmt.aprintf(`%s%s%s`, `{"type":"text","text":`, string(b), `}`, allocator = a))
+   part := fmt.aprintf(`%s%s%s`, `{"type":"text","text":`, string(b), `}`, allocator = a)
+   if len(part) == 0 { return "", false }
+   // Capacity equals len(blocks), so this append never reallocates.
+   append(&parts, part)
   }
   list := ""
   for part, i in parts { if i > 0 { list = fmt.aprintf("%s,%s", list, part, allocator = a) } else { list = part } }

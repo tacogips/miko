@@ -24,38 +24,84 @@ Output_State :: struct {
 
 // Allocations belong to the turn allocator and remain valid until its release.
 output_text :: proc(s: ^Output_State, id, text: string, whole: bool, sink: agent.Event_Sink) -> agent.Agent_Error {
+ return output_update(s, id, text, whole, false, sink)
+}
+
+// Replaces all accumulated output with one anonymous message. Prior output is
+// kept intact if any preparation step fails.
+output_replace :: proc(s: ^Output_State, text: string, sink: agent.Event_Sink) -> agent.Agent_Error {
+ return output_update(s, "", text, true, true, sink)
+}
+
+output_update :: proc(s: ^Output_State, id, text: string, whole, replace: bool, sink: agent.Event_Sink) -> agent.Agent_Error {
  if s.terminal { return {} }
  if len(id) > 1024 { return {kind = .Protocol, message = "invalid message ID"} }
+ live := s.messages[:]
+ current := len(s.text)
+ if replace { live = nil; current = 0 }
  index := -1
- for m, i in s.messages { if m.id == id { index = i; break } }
- if index < 0 && len(s.messages) >= MESSAGE_LIMIT { return {kind = .Transport, message = "message limit"} }
+ for m, i in live { if m.id == id { index = i; break } }
+ if index < 0 && len(live) >= MESSAGE_LIMIT { return {kind = .Transport, message = "message limit"} }
  old_size, offset := 0, 0
- for m, i in s.messages {
+ for m, i in live {
   if i == index { old_size = m.size; break }
   offset += m.size
  }
  new_size := len(text)
  if !whole { new_size += old_size }
- size := len(s.text) - old_size + new_size
+ size := current - old_size + new_size
  if size > OUTPUT_LIMIT { return {kind = .Transport, message = "answer limit"} }
- snapshot := whole || (index >= 0 && index != len(s.messages)-1)
+ snapshot := whole || (index >= 0 && index != len(live)-1)
  payload_size := len(text)
  if snapshot { payload_size = size }
  charged, ok := wire.accept_count(s.event_bytes, u64(payload_size), EVENT_LIMIT)
  if !ok { return {kind = .Transport, code = 1, message = "event text limit"} }
+ // Stage every allocation from the turn allocator before touching live state.
+ // Abandoned staging memory expires with the turn arena.
+ next_buffer: []byte
  if size > len(s.buffer) {
   capacity := max(256, len(s.buffer))
   for capacity < size { capacity = min(OUTPUT_LIMIT, capacity * 2) }
-  next, err := make([]byte, capacity, s.allocator)
+  err: mem.Allocator_Error
+  next_buffer, err = make([]byte, capacity, s.allocator)
   if err != nil { return {kind = .OutOfMemory} }
-  copy(next, s.buffer[:len(s.text)])
-  s.buffer = next
-  s.allocation_bytes += u64(capacity)
+  copy(next_buffer, s.buffer[:current])
  }
+ id_copy: string
  if index < 0 {
-  id_copy, err := strings.clone(id, s.allocator)
+  err: mem.Allocator_Error
+  id_copy, err = strings.clone(id, s.allocator)
   if err != nil { return {kind = .OutOfMemory} }
-  if _, append_err := append(&s.messages, Output_Message{id = id_copy}); append_err != nil { return {kind = .OutOfMemory} }
+ }
+ // The table is always created with the turn allocator and never grows
+ // implicitly: append below stays within its capacity.
+ next_table: [dynamic]Output_Message
+ new_table := false
+ if index < 0 {
+  have := cap(s.messages)
+  if (replace && have == 0) || (!replace && len(s.messages) == have) {
+   new_cap := 8
+   if have > 0 { new_cap = min(MESSAGE_LIMIT, have * 2) }
+   err: mem.Allocator_Error
+   next_table, err = make([dynamic]Output_Message, 0, new_cap, s.allocator)
+   if err != nil { return {kind = .OutOfMemory} }
+   new_table = true
+  }
+ }
+ // Commit.
+ if next_buffer != nil {
+  s.buffer = next_buffer
+  s.allocation_bytes += u64(len(next_buffer))
+ }
+ if new_table {
+  if !replace { append(&next_table, ..s.messages[:]) }
+  s.messages = next_table
+ } else if replace {
+  clear(&s.messages)
+ }
+ if replace { s.text = "" }
+ if index < 0 {
+  append(&s.messages, Output_Message{id = id_copy})
   index = len(s.messages)-1
  }
  insert := offset

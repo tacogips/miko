@@ -126,9 +126,7 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
         answer, has_answer, valid_answer := wire.json_string(gateway, "resultText")
         if !valid_answer { return {}, {kind = .Protocol, message = "invalid terminal answer", unknown_outcome = unknown_outcome(state^)} }
         if has_answer && answer != output.text {
-         output.messages = nil
-         output.text = ""
-         if e := output_text(&output, "", answer, true, sink); e.kind != .None { e.unknown_outcome = unknown_outcome(state^); return {}, e }
+         if e := output_replace(&output, answer, sink); e.kind != .None { e.unknown_outcome = unknown_outcome(state^); return {}, e }
         }
         usage, has_usage := wire.json_get(gateway, "usage")
         if has_usage { if e := output_decode_usage(&output, usage, sink); e.kind != .None { e.unknown_outcome = unknown_outcome(state^); return {}, e } }

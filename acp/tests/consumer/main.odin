@@ -8,6 +8,7 @@ foreign import libc "system:c"
  waitpid :: proc(pid: c.int, status: ^c.int, options: c.int) -> c.int ---
 }
 import "core:mem"
+import "base:runtime"
 import "core:fmt"
 import a "../../../agent"
 import acp "../../../acp"
@@ -333,10 +334,46 @@ agy_tests :: proc() {
  }
 }
 
+// The ambient allocator is a tracker that must stay balanced while a distinct
+// turn arena (independent backing) owns every turn allocation. The caller
+// releases only the whole arena. Fixture setup stays outside measurement.
+tracked_turns :: proc(vendor: a.Vendor, version: u32, exe, cwd: string) {
+ track: mem.Tracking_Allocator
+ mem.tracking_allocator_init(&track, runtime.heap_allocator())
+ defer mem.tracking_allocator_destroy(&track)
+ options := acp.Options{wire_version=version, turn_ms=3000}
+ cfg := a.default_config(vendor)
+ cfg.executable = exe
+ cfg.working_dir = cwd
+ prompt := "hello"
+ if vendor == .OpenCodeAcp { prompt = "opencode-default"; cfg.model = "opencode" }
+ ambient := context.allocator
+ context.allocator = mem.tracking_allocator(&track)
+ defer context.allocator = ambient
+ for _ in 0..<4 {
+  baseline_allocs, baseline_bytes := len(track.allocation_map), track.current_memory_allocated
+  arena: mem.Dynamic_Arena
+  mem.dynamic_arena_init(&arena, runtime.heap_allocator(), runtime.heap_allocator())
+  out := a.run_turn(acp.driver(&options), cfg, {prompt=prompt}, {}, {}, mem.dynamic_arena_allocator(&arena))
+  assert(out.err.kind == .None && out.close_error.kind == .None)
+  assert(out.result.result_text == "Hello")
+  mem.dynamic_arena_destroy(&arena)
+  if len(track.allocation_map) != baseline_allocs || track.current_memory_allocated != baseline_bytes {
+   for _, entry in track.allocation_map { fmt.eprintln("leak", entry.size, entry.location) }
+  }
+  assert(len(track.allocation_map) == baseline_allocs)
+  assert(track.current_memory_allocated == baseline_bytes)
+  assert(len(track.bad_free_array) == 0)
+ }
+}
+
 main :: proc() {
  assert(len(os.args) == 3)
  assert(setenv("RIELA_TEST_CANARY", "synthetic-parent-secret", 1) == 0)
  agy_tests()
+ for vendor in ([]a.Vendor{.CursorAcp, .KiroAcp, .OpenCodeAcp, .MuseAcp}) {
+  for version in ([]u32{1, 2}) { tracked_turns(vendor, version, os.args[1], os.args[2]) }
+ }
  for vendor in ([]a.Vendor{.CursorAcp, .KiroAcp, .OpenCodeAcp, .MuseAcp}) {
   for version in ([]u32{1, 2}) {
    options := acp.Options{wire_version=version, turn_ms=3000}

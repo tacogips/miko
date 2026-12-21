@@ -7,7 +7,6 @@ import "../wire"
 @(test)
 output_replacement_and_terminal :: proc(t: ^testing.T) {
  s := Output_State{allocator = context.temp_allocator}
- defer delete(s.messages)
  testing.expect_value(t, output_text(&s, "a", "one", false, {}).kind, agent.Error_Kind.None)
  testing.expect_value(t, output_text(&s, "b", "two", false, {}).kind, agent.Error_Kind.None)
  testing.expect_value(t, output_agent_message(&s, "a", "new", {}).kind, agent.Error_Kind.None)
@@ -34,7 +33,6 @@ output_usage_reconciliation :: proc(t: ^testing.T) {
 @(test)
 output_large_prefix_tiny_appends :: proc(t: ^testing.T) {
  s := Output_State{allocator = context.temp_allocator}
- defer delete(s.messages)
  prefix := make([]byte, 900 * 1024, context.temp_allocator)
  for &b in prefix { b = 'x' }
  testing.expect_value(t, output_text(&s, "a", string(prefix), false, {}).kind, agent.Error_Kind.None)
