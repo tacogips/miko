@@ -97,3 +97,33 @@ ACP verification uses synthetic local fixtures; live provider compatibility has
 not yet been validated. Run `mise run test:acp` for the offline consumer fixture
 and `mise run verify:packages` for package dependency checks. These fixtures do
 not establish interoperability with installed provider executables.
+
+## Pi RPC driver
+
+Import `pi_rpc` next to `agent` and select it on the host side:
+
+```odin
+opts := pi_rpc.Options{
+    executable      = host_pinned_pi_launcher, // absolute, chosen by the host
+    working_dir     = host_pinned_directory,   // absolute
+    allowed_models  = {"vendor/model"},         // exact grants; none means no model switch
+    turn_ms         = 120_000,
+}
+driver := pi_rpc.driver(&opts)
+result, err := agent.run_turn(driver, config, input, sink, cancel, allocator)
+```
+
+- Protocol: LF-framed JSON commands to the Pi RPC child (`get_state`, optional
+  `set_model`, one `prompt`, `abort`), not ACP. Unknown events are rejected.
+- The prompt is sent once and never replayed. After its first byte is written the
+  outcome is unknown until definitive evidence, so a failed or cancelled turn is
+  reported as unknown-outcome and the caller must not resubmit it blindly.
+- Success is provisional until stdin close, stdout EOF and a clean exit.
+  Recovery from a provider error is accepted only through the full retry
+  sequence with no visible failed text.
+- Bounds: 16 MiB stdout, 65536 frames, 1 MiB per frame, 4 MiB prompt, 4 MiB
+  display text. Exceeding one fails the turn; nothing grows without limit.
+- The child gets only a private HOME/TMP scratch directory, plus
+  `OPENROUTER_API_KEY` when `live_credential` is granted. Caller `env` is rejected.
+- Live Pi compatibility has not been validated; the offline suite uses a
+  synthetic child. Run `mise run test:pi-rpc` and `mise run verify:packages`.

@@ -30,3 +30,9 @@ only one provider and its dependencies to a fresh directory, compiles a
 consumer and checks the public driver callbacks. Both isolated builds
 passed after the split. They exercise no credentials or network access.
 Use the full fixture and replay suites to check process behavior.
+
+The pi_rpc driver depends only on agent, process and wire. Neutral packages and
+the other drivers must not import it, and it imports none of them
+(`verify:packages` enforces both directions). It is not part of
+`test:isolated`, which copies only the Claude and Codex pair. Its offline suite
+is `mise run test:pi-rpc`.

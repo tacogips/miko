@@ -39,7 +39,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp"]
+depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc"]
 
 [tasks."test:consumer"]
 depends = ["builds:prepare"]
@@ -166,11 +166,12 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 for pkg in agent process wire; do
-  python "$deps" "$pkg" --forbid claude --forbid codex --forbid acp
+  python "$deps" "$pkg" --forbid claude --forbid codex --forbid acp --forbid pi_rpc
 done
-python "$deps" claude --require agent --require process --require wire --forbid codex --forbid acp
-python "$deps" codex --require agent --require process --require wire --forbid claude --forbid acp
-python "$deps" acp --require agent --require process --require wire --forbid claude --forbid codex
+python "$deps" claude --require agent --require process --require wire --forbid codex --forbid acp --forbid pi_rpc
+python "$deps" codex --require agent --require process --require wire --forbid claude --forbid acp --forbid pi_rpc
+python "$deps" acp --require agent --require process --require wire --forbid claude --forbid codex --forbid pi_rpc
+python "$deps" pi_rpc --require agent --require process --require wire --forbid claude --forbid codex --forbid acp
 '''
 
 [tasks."test:neutral"]
@@ -238,5 +239,29 @@ for mode in none speed; do
   odin build acp/tests/consumer -vet -o:"$mode" -out:"$RAVEN_RUN_DIR/acp-consumer-$mode"
   mkdir "$RAVEN_RUN_DIR/consumer-$mode"
   "$RAVEN_RUN_DIR/acp-consumer-$mode" "$RAVEN_RUN_DIR/acp-fixture" "$RAVEN_RUN_DIR/consumer-$mode"
+done
+'''
+
+[tasks."test:pi-rpc"]
+depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+.raven/raven lean prove pi_rpc/proofs/Bounds.lean
+.raven/raven quint check pi_rpc/recovery.qnt
+odin test pi_rpc -vet -out:"$RAVEN_RUN_DIR/pi-rpc-tests"
+odin build pi_rpc/replay -vet -out:"$RAVEN_RUN_DIR/pi-rpc-replay"
+quint test pi_rpc/recovery.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$RAVEN_RUN_DIR/{test}.itf.json"
+for trace in normal handled recovery provider retry_failure mixed conflict empty cancel late cap early_failure; do
+  test -s "$RAVEN_RUN_DIR/${trace}_run.itf.json"
+  "$RAVEN_RUN_DIR/pi-rpc-replay" "$RAVEN_RUN_DIR/${trace}_run.itf.json"
+done
+python3 pi_rpc/tests/replay_mutations.py "$RAVEN_RUN_DIR/pi-rpc-replay" "$RAVEN_RUN_DIR"
+RAVEN_RUNNER=pi_rpc/replay .raven/raven quint test pi_rpc/recovery.qnt safe 100 30 12345
+odin build pi_rpc/tests/fixture -vet -out:"$RAVEN_RUN_DIR/pi-rpc-fixture"
+for mode in none speed; do
+  odin build pi_rpc/tests/consumer -vet -o:"$mode" -out:"$RAVEN_RUN_DIR/pi-rpc-consumer-$mode"
+  mkdir "$RAVEN_RUN_DIR/consumer-$mode"
+  "$RAVEN_RUN_DIR/pi-rpc-consumer-$mode" "$RAVEN_RUN_DIR/pi-rpc-fixture" "$RAVEN_RUN_DIR/consumer-$mode"
 done
 '''
