@@ -1,0 +1,223 @@
+#+private
+package cursor
+
+// Byte framing and record handling for one turn, independent of any process so
+// tests can feed arbitrary fragments. Splits only at LF, counts every byte
+// before parsing and keeps one reusable line buffer. A record is complete only
+// at its LF or at EOF. Results and the session ID stay staged until success.
+
+import "core:mem"
+import "../agent"
+import "../process"
+import "../wire"
+
+WARNING_TOOL :: "cursor CLI reported tool activity"
+
+Stream :: struct {
+	m:           Machine,
+	sink:        agent.Event_Sink,
+	cancel:      agent.Cancel,
+	deadline:    u64, // absolute monotonic ms
+	line:        []u8,
+	line_len:    int,
+	counters:    wire.Stream_Counters,
+	records:     int,
+	tmp:         wire.Wipe_Arena, // one record, reset per record
+	tmp_alloc:   mem.Allocator,
+	keep:        wire.Wipe_Arena, // staged result and ID until the turn ends
+	keep_alloc:  mem.Allocator,
+	staged_text: string,
+	staged_id:   string,
+	usage:       agent.Usage,
+	resume:      string, // the caller's ID, never modified
+}
+
+stream_init :: proc(s: ^Stream, backing: mem.Allocator) {
+	wire.wipe_arena_init(&s.tmp, backing)
+	s.tmp_alloc = wire.wipe_arena_allocator(&s.tmp)
+	wire.wipe_arena_init(&s.keep, backing)
+	s.keep_alloc = wire.wipe_arena_allocator(&s.keep)
+}
+
+stream_destroy :: proc(s: ^Stream) {
+	wire.wipe_arena_destroy(&s.tmp)
+	wire.wipe_arena_destroy(&s.keep)
+	s.staged_text = ""
+	s.staged_id = ""
+}
+
+stream_cancelled :: proc(c: agent.Cancel) -> bool {
+	return c.requested != nil && c.requested(c.ctx)
+}
+
+proto :: proc(message: string) -> agent.Agent_Error {
+	return {kind = .Protocol, message = message}
+}
+
+cancelled_error :: proc() -> agent.Agent_Error {
+	return {kind = .Cancelled, message = "cancelled"}
+}
+
+TIMEOUT_CODE :: i64(-1001)
+
+timeout_error :: proc() -> agent.Agent_Error {
+	return {kind = .Transport, code = TIMEOUT_CODE, message = "cursor deadline exceeded"}
+}
+
+// Cancellation or expiry, checked around every unit of work.
+check_live :: proc(s: ^Stream) -> agent.Agent_Error {
+	if stream_cancelled(s.cancel) {
+		return cancelled_error()
+	}
+	if process.now_ms() >= s.deadline {
+		return timeout_error()
+	}
+	return {}
+}
+
+emit :: proc(s: ^Stream, e: agent.Event) -> agent.Agent_Error {
+	if s.sink.emit != nil && !s.sink.emit(s.sink.ctx, e) {
+		return cancelled_error()
+	}
+	return check_live(s)
+}
+
+copy_keep :: proc(s: ^Stream, text: string) -> (string, bool) {
+	buf, err := make([]u8, len(text), s.keep_alloc)
+	if err != nil {
+		return "", false
+	}
+	copy(buf, text)
+	return string(buf), true
+}
+
+// Validates one whole record, then applies it. The first error is returned and
+// the caller fails the machine.
+stream_record :: proc(s: ^Stream, line: string) -> agent.Agent_Error {
+	wire.wipe_arena_reset(&s.tmp)
+	rec, st := classify(line, s.tmp_alloc)
+	switch st {
+	case .Memory:
+		return {kind = .OutOfMemory}
+	case .Invalid:
+		return proto("invalid cursor record")
+	case .None:
+	}
+	if rec.session != "" {
+		class: u8 = 1
+		if s.staged_id == "" {
+			copied, ok := copy_keep(s, rec.session)
+			if !ok {
+				return {kind = .OutOfMemory}
+			}
+			s.staged_id = copied
+		} else if s.staged_id != rec.session {
+			class = 2
+		}
+		if !machine_session(&s.m, class) {
+			return proto("conflicting or late cursor session ID")
+		}
+	}
+	switch rec.kind {
+	case .Invalid:
+		return proto("invalid cursor record")
+	case .Failure:
+		if !machine_failure(&s.m) {
+			return proto("cursor output after the decision")
+		}
+		return proto("cursor CLI reported an error")
+	case .Inert:
+		if !machine_progress(&s.m) {
+			return proto("cursor output after the terminal result")
+		}
+	case .Delta, .Snapshot, .Tool:
+		if !machine_progress(&s.m) {
+			return proto("cursor output after the terminal result")
+		}
+		event: agent.Event
+		switch rec.kind {
+		case .Delta:
+			event = {kind = .TextDelta, text = rec.text}
+		case .Snapshot:
+			event = {kind = .ResponseSnapshot, text = rec.text}
+		case .Tool, .Invalid, .Failure, .Inert, .Result:
+			event = {kind = .Warning, text = WARNING_TOOL}
+		}
+		if rec.kind == .Delta && rec.text == "" {
+			break
+		}
+		if e := emit(s, event); e.kind != .None {
+			return e
+		}
+	case .Result:
+		if !machine_result(&s.m, rec.is_blank, rec.usage.present != {}) {
+			return proto("unexpected cursor terminal result")
+		}
+		if rec.is_blank {
+			return {kind = .EmptyResponse, message = "cursor returned no text"}
+		}
+		text, ok := copy_keep(s, rec.text)
+		if !ok {
+			return {kind = .OutOfMemory}
+		}
+		s.staged_text = text
+		s.usage = rec.usage
+	}
+	return check_live(s)
+}
+
+// Applies one complete line: CR is dropped and an empty record is ignored.
+stream_line :: proc(s: ^Stream, length: int) -> agent.Agent_Error {
+	n := length
+	if n > 0 && s.line[n - 1] == '\r' {
+		n -= 1
+	}
+	if n == 0 {
+		return {}
+	}
+	s.records += 1
+	if s.records > RECORD_LIMIT {
+		return proto("too many cursor records")
+	}
+	return stream_record(s, string(s.line[:n]))
+}
+
+stream_feed :: proc(s: ^Stream, data: []u8) -> agent.Agent_Error {
+	rest := data
+	for len(rest) > 0 {
+		seg, has_lf := wire.next_segment(rest)
+		if !wire.take_bytes(&s.counters, u64(len(seg)), has_lf, FRAME_LIMIT, STDOUT_LIMIT) {
+			return proto("cursor output limit exceeded")
+		}
+		copy(s.line[s.line_len:], seg)
+		s.line_len += len(seg)
+		consumed := len(seg)
+		if has_lf {
+			consumed += 1
+		}
+		rest = rest[consumed:]
+		if !has_lf {
+			continue
+		}
+		n := s.line_len
+		s.line_len = 0
+		if e := stream_line(s, n); e.kind != .None {
+			return e
+		}
+		if e := check_live(s); e.kind != .None {
+			return e
+		}
+	}
+	return {}
+}
+
+// A complete final object without LF is accepted at EOF. Any other tail is a
+// truncated record.
+stream_finish :: proc(s: ^Stream) -> agent.Agent_Error {
+	n := s.line_len
+	s.line_len = 0
+	if n == 0 {
+		return {}
+	}
+	return stream_line(s, n)
+}

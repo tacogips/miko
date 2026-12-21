@@ -39,7 +39,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc"]
+depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor"]
 
 [tasks."test:consumer"]
 depends = ["builds:prepare"]
@@ -166,12 +166,13 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 for pkg in agent process wire; do
-  python "$deps" "$pkg" --forbid claude --forbid codex --forbid acp --forbid pi_rpc
+  python "$deps" "$pkg" --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid cursor
 done
-python "$deps" claude --require agent --require process --require wire --forbid codex --forbid acp --forbid pi_rpc
-python "$deps" codex --require agent --require process --require wire --forbid claude --forbid acp --forbid pi_rpc
-python "$deps" acp --require agent --require process --require wire --forbid claude --forbid codex --forbid pi_rpc
-python "$deps" pi_rpc --require agent --require process --require wire --forbid claude --forbid codex --forbid acp
+python "$deps" claude --require agent --require process --require wire --forbid codex --forbid acp --forbid pi_rpc --forbid cursor
+python "$deps" codex --require agent --require process --require wire --forbid claude --forbid acp --forbid pi_rpc --forbid cursor
+python "$deps" acp --require agent --require process --require wire --forbid claude --forbid codex --forbid pi_rpc --forbid cursor
+python "$deps" pi_rpc --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid cursor
+python "$deps" cursor --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid pi_rpc
 '''
 
 [tasks."test:neutral"]
@@ -263,5 +264,34 @@ for mode in none speed; do
   odin build pi_rpc/tests/consumer -vet -o:"$mode" -out:"$RAVEN_RUN_DIR/pi-rpc-consumer-$mode"
   mkdir "$RAVEN_RUN_DIR/consumer-$mode"
   "$RAVEN_RUN_DIR/pi-rpc-consumer-$mode" "$RAVEN_RUN_DIR/pi-rpc-fixture" "$RAVEN_RUN_DIR/consumer-$mode"
+done
+'''
+
+[tasks."test:cursor"]
+description = "Cursor CLI driver: unit tests, proofs, trace replay with negative controls and the fake-launcher consumer"
+depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+work="$RAVEN_RUN_DIR"
+.raven/raven lean prove cursor/proofs/Cursor.lean
+if grep -nE '\b(sorry|admit)\b' cursor/proofs/Cursor.lean; then exit 1; fi
+.raven/raven quint check cursor/driver.qnt
+odin test cursor -vet -debug -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/cursor-debug"
+odin test cursor -vet -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/cursor-speed"
+odin build cursor/replay -vet -vet-packages:main -out:"$work/cursor-replay"
+quint test cursor/driver.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$work/{test}.itf.json"
+set -- "$work"/*_run.itf.json
+test "$#" -ge 12
+"$work/cursor-replay" "$@"
+python tests/cursor/replay_mutations.py "$work/cursor-replay" "$work"
+RAVEN_RUNNER=cursor/replay .raven/raven quint test cursor/driver.qnt safe 100 60 12345
+quint run cursor/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
+odin build tests/cursor/fixture -vet -out:"$work/cursor-fixture"
+odin build tests/cursor/consumer -vet -debug -out:"$work/cursor-consumer-debug"
+odin build tests/cursor/consumer -vet -o:speed -out:"$work/cursor-consumer-speed"
+for mode in debug speed; do
+  mkdir "$work/consumer-$mode"
+  python -I -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=300,check=True)' "$work/cursor-consumer-$mode" "$work/cursor-fixture" "$work/consumer-$mode"
 done
 '''

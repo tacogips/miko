@@ -36,3 +36,10 @@ the other drivers must not import it, and it imports none of them
 (`verify:packages` enforces both directions). It is not part of
 `test:isolated`, which copies only the Claude and Codex pair. Its offline suite
 is `mise run test:pi-rpc`.
+
+The cursor driver depends only on agent, process and wire. Neutral packages
+and the other drivers must not import it, and it imports none of them
+(`verify:packages` enforces both directions). Its public surface is
+`cursor.Options` and `cursor.driver`. Only the pure settlement core in
+`machine.odin` stays visible so that `cursor/replay` can drive the production
+transitions from a separate package. Run `mise run test:cursor`.

@@ -127,3 +127,57 @@ result, err := agent.run_turn(driver, config, input, sink, cancel, allocator)
   `OPENROUTER_API_KEY` when `live_credential` is granted. Caller `env` is rejected.
 - Live Pi compatibility has not been validated; the offline suite uses a
   synthetic child. Run `mise run test:pi-rpc` and `mise run verify:packages`.
+
+## Cursor CLI driver
+
+Import `cursor` next to `agent` and select it on the host side. This is the
+local Cursor CLI in stream-json mode. It is separate from Cursor ACP and from
+the paid Cursor API. The host provisions and authorizes every path.
+
+```odin
+opts := cursor.Options{
+    executable  = host_authorized_launcher, // clean absolute path, regular executable
+    working_dir = host_private_work,        // private, searchable
+    home        = host_private_home,        // private, distinct from the others
+    tmp_dir     = host_private_tmp,         // private, distinct from the others
+    timeout_ms  = 120_000,                  // positive, at most 86 400 000
+}
+cfg := agent.default_config(.Cursor)
+cfg.executable  = opts.executable           // must equal the Options value
+cfg.working_dir = opts.working_dir
+out := agent.run_turn(cursor.driver(&opts), cfg, input, sink, cancel, allocator)
+// Inspect out.err and out.close_error separately, then agent.free_outcome(&out, allocator).
+```
+
+- Public API: `cursor.Options` and `cursor.driver` only. Keep `opts` and its
+  strings unchanged through the synchronous call. The package imports `agent`,
+  `process` and `wire`. Neutral packages and sibling drivers never import it.
+- Request: `argv[0]` is the executable, then `--print --output-format
+  stream-json`, an optional `--resume ID`, an optional `--model MODEL` and
+  `--` followed by one literal prompt argument. A system prompt is prefixed
+  with two LF bytes. Stdin is closed at once. The environment holds `HOME` and
+  `TMPDIR` only. There is no shell, PATH search, passthrough or inherited
+  descriptor. The prompt is visible in argv. The launcher itself must enforce
+  no tools and no spend, because directory checks cannot sandbox it.
+- Model selection follows the pinned Noko effort algorithm (`composer-` and
+  hyphen free names are kept, `-fast` and a recognized effort suffix are
+  replaced once, `gpt-5.5` uses `extra-high`). A model or resolved name is
+  1 to 256 ASCII bytes. Other effort or tool settings are rejected up front.
+- Stream: LF framed records of at most 1 MiB, 16 MiB of stdout, 4096 records,
+  JSON depth 64, 65536 nodes and 1024 keys. Deltas and snapshots are emitted as
+  they arrive. Exactly one terminal `result` is required and it is staged
+  until EOF, a clean exit and a clean joined release. Unknown record types,
+  malformed, duplicate-key or ill-typed records fail the turn. Usage on the
+  result is an offline extension (eight optional fields). Absent means unknown,
+  an explicit zero is kept.
+- Failures carry static messages only. After spawn every failure is an
+  unknown outcome and nothing is retryable, so the driver never relaunches
+  even when the host retry budget allows it.
+- Teardown: 250 ms TERM grace and 1000 ms after KILL for reaping, through
+  `process.shutdown`. Argv and envp are limited to 128 KiB and 256 entries,
+  paths to 1023 bytes.
+- Not verified: behavior of an installed Cursor CLI. The offline suite
+  (`mise run test:cursor`) uses a compiled synthetic launcher with an isolated
+  HOME and TMPDIR, a Lean theorem over the settlement transitions and Quint
+  traces replayed through the production transitions with negative controls.
+  The models do not prove operating system behavior.
