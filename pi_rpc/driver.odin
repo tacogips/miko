@@ -21,6 +21,10 @@ import "../process"
 import "../wire"
 
 CHUNK_BYTES :: 64 * 1024
+ERROR_MESSAGE_BUF_BYTES :: 192
+ID_BUF_BYTES :: 32
+POLL_WAIT_MS :: 5 // readiness wait while waiting for the child to exit
+READY_SLICE_MS :: 10 // longest single readiness wait inside the pump loop
 
 Handle :: struct {
 	options:       ^Options,
@@ -31,7 +35,7 @@ Handle :: struct {
 	prompted:      bool,
 	closed:        bool,
 	cleanup_error: agent.Agent_Error,
-	message:       [192]u8, // sanitized provider error text, valid until the handle dies
+	message:       [ERROR_MESSAGE_BUF_BYTES]u8, // sanitized provider error text, valid until the handle dies
 }
 
 Turn :: struct {
@@ -48,7 +52,7 @@ Turn :: struct {
 	is_prompt:                               bool,
 	command_bytes:                           u64,
 	seq:                                     u64, // sequence number of the prompt command
-	id_buf:                                  [32]u8,
+	id_buf:                                  [ID_BUF_BYTES]u8,
 	await_id, await_cmd, expect_model:       string,
 	await_active, resp_done:                 bool,
 	state_frame, model_frame, prompt_frame:  []u8,
@@ -229,7 +233,7 @@ quick_write :: proc(t: ^Turn, frame: []u8) -> bool {
 		}
 		#partial switch status {
 		case .Would_Block, .Interrupted, .Progress:
-			_ = process.wait_ready(&t.owner.child, true, false, 5)
+			_ = process.wait_ready(&t.owner.child, true, false, POLL_WAIT_MS)
 		case:
 			return false
 		}
@@ -486,9 +490,9 @@ pump :: proc(t: ^Turn) -> agent.Agent_Error {
 	}
 	if !progressed {
 		if t.eof && !writing {
-			process.sleep_ms(5)
+			process.sleep_ms(POLL_WAIT_MS)
 		} else {
-			ready := process.wait_ready(child, writing, !t.eof, min(t.deadline - now, u64(10)))
+			ready := process.wait_ready(child, writing, !t.eof, min(t.deadline - now, u64(READY_SLICE_MS)))
 			if ready.failed {
 				return {kind = .Transport, code = i64(ready.err), message = "pi RPC readiness failed"}
 			}
@@ -504,8 +508,8 @@ death_error :: proc(t: ^Turn) -> agent.Agent_Error {
 	return {kind = .Process, message = "pi RPC process exited unexpectedly"}
 }
 
-send_and_wait :: proc(t: ^Turn, frame: []u8, seq: u64, command: string) -> agent.Agent_Error {
-	if e := begin_send(t, frame, seq, command, false); e.kind != .None {
+send_and_wait :: proc(t: ^Turn, frame: []u8, seq: u64, command: string, prompt := false) -> agent.Agent_Error {
+	if e := begin_send(t, frame, seq, command, prompt); e.kind != .None {
 		return e
 	}
 	for !t.resp_done {
@@ -564,16 +568,8 @@ run_exchange :: proc(t: ^Turn, model: string) -> (handled: bool, err: agent.Agen
 		return false, {kind = .Internal, message = "pi RPC setup state"}
 	}
 	t.seq = seq
-	if e := begin_send(t, t.prompt_frame, seq, "prompt", true); e.kind != .None {
+	if e := send_and_wait(t, t.prompt_frame, seq, "prompt", true); e.kind != .None {
 		return false, e
-	}
-	for !t.resp_done {
-		if e := pump(t); e.kind != .None {
-			return false, e
-		}
-		if t.eof && !t.resp_done {
-			return false, death_error(t)
-		}
 	}
 	for t.m.phase != .Settled && t.m.phase != .Handled {
 		if e := pump(t); e.kind != .None {
@@ -594,6 +590,95 @@ run_exchange :: proc(t: ^Turn, model: string) -> (handled: bool, err: agent.Agen
 }
 
 // --- one turn ---------------------------------------------------------------------------
+
+// Checks every encoded size before anything is allocated or spawned, then
+// encodes the commands and allocates the frame, chunk and text buffers.
+@(private)
+prepare_turn_frames :: proc(t: ^Turn, model, prompt: string) -> agent.Agent_Error {
+	h := t.h
+	prompt_seq: u64 = 2
+	if model != "" {
+		prompt_seq = 3
+	}
+	size_state := command_size(.Get_State, 1, "")
+	size_model := 0
+	if model != "" {
+		size_model = command_size(.Set_Model, 2, model)
+	}
+	size_prompt := command_size(.Prompt, prompt_seq, prompt)
+	if u64(size_state) + u64(size_model) + u64(size_prompt) > COMMAND_LIMIT {
+		return invalid("pi RPC request too large")
+	}
+	ok: bool
+	t.state_frame, ok = encode_command(.Get_State, 1, "", h.alloc)
+	if !ok {
+		return {kind = .OutOfMemory}
+	}
+	if model != "" {
+		t.model_frame, ok = encode_command(.Set_Model, 2, model, h.alloc)
+		if !ok {
+			return {kind = .OutOfMemory}
+		}
+	}
+	t.prompt_frame, ok = encode_command(.Prompt, prompt_seq, prompt, h.alloc)
+	if !ok {
+		return {kind = .OutOfMemory}
+	}
+	frame_err, chunk_err: mem.Allocator_Error
+	t.frame, frame_err = make([]u8, FRAME_LIMIT, h.alloc)
+	t.chunk, chunk_err = make([]u8, CHUNK_BYTES, h.alloc)
+	if frame_err != nil || chunk_err != nil {
+		return {kind = .OutOfMemory}
+	}
+	text_err: mem.Allocator_Error
+	t.text, text_err = make([dynamic]u8, 0, 0, h.alloc)
+	if text_err != nil {
+		return {kind = .OutOfMemory}
+	}
+	return {}
+}
+
+// Resolves the scratch root and creates the private run directory with its
+// home and tmp children. On success the caller owns removal of private_dir; on
+// failure after mkdtemp this removes it before returning.
+@(private)
+create_private_dir :: proc(h: ^Handle, sink: agent.Event_Sink) -> (private_dir, home, tmp: string, err: agent.Agent_Error) {
+	root := h.options.scratch_root
+	if root == "" {
+		root = os.get_env("TMPDIR", h.alloc)
+	}
+	if len(root) > 1 && root[len(root) - 1] == '/' {
+		root = root[:len(root) - 1]
+	}
+	wd := h.options.working_dir
+	if !process.abs_clean(root) || process.under(root, wd) || process.under(wd, root) {
+		return "", "", "", invalid("invalid scratch root")
+	}
+	template, joined := join2(root, "/pi-XXXXXX", h.alloc)
+	template_c, template_ok := process.to_cstr(template, h.alloc)
+	if !joined || !template_ok {
+		return "", "", "", {kind = .OutOfMemory}
+	}
+	if posix.mkdtemp(([^]byte)(template_c)) == nil {
+		return "", "", "", {kind = .Transport, message = "private directory unavailable"}
+	}
+	dir := string(template_c)
+	home_path, home_ok := join2(dir, "/home", h.alloc)
+	tmp_path, tmp_ok := join2(dir, "/tmp", h.alloc)
+	if !home_ok || !tmp_ok {
+		_ = os.remove_all(dir)
+		return "", "", "", {kind = .OutOfMemory}
+	}
+	if sink.protect != nil && !sink.protect(sink.ctx, dir) {
+		_ = os.remove_all(dir)
+		return "", "", "", {kind = .OutOfMemory}
+	}
+	if os.make_directory(home_path) != nil || os.make_directory(tmp_path) != nil {
+		_ = os.remove_all(dir)
+		return "", "", "", {kind = .Transport, message = "private directory setup failed"}
+	}
+	return dir, home_path, tmp_path, {}
+}
 
 prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink: agent.Event_Sink, cancel: agent.Cancel, scratch: mem.Allocator) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
 	h := (^Handle)(handle)
@@ -625,91 +710,26 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 		return {}, credential_err
 	}
 
-	// Every encoded size is checked before anything is allocated or spawned.
-	prompt_seq: u64 = 2
-	if model != "" {
-		prompt_seq = 3
-	}
-	size_state := command_size(.Get_State, 1, "")
-	size_model := 0
-	if model != "" {
-		size_model = command_size(.Set_Model, 2, model)
-	}
-	size_prompt := command_size(.Prompt, prompt_seq, input.prompt)
-	if u64(size_state) + u64(size_model) + u64(size_prompt) > COMMAND_LIMIT {
-		return {}, invalid("pi RPC request too large")
-	}
-
 	t: Turn
 	t.h = h
 	t.a = h.alloc
 	t.sink = sink
 	t.cancel = cancel
 	t.deadline = h.deadline
-	ok: bool
-	t.state_frame, ok = encode_command(.Get_State, 1, "", h.alloc)
-	if !ok {
-		return {}, {kind = .OutOfMemory}
-	}
-	if model != "" {
-		t.model_frame, ok = encode_command(.Set_Model, 2, model, h.alloc)
-		if !ok {
-			return {}, {kind = .OutOfMemory}
-		}
-	}
-	t.prompt_frame, ok = encode_command(.Prompt, prompt_seq, input.prompt, h.alloc)
-	if !ok {
-		return {}, {kind = .OutOfMemory}
-	}
-	frame_err, chunk_err: mem.Allocator_Error
-	t.frame, frame_err = make([]u8, FRAME_LIMIT, h.alloc)
-	t.chunk, chunk_err = make([]u8, CHUNK_BYTES, h.alloc)
-	if frame_err != nil || chunk_err != nil {
-		return {}, {kind = .OutOfMemory}
-	}
-	text_err: mem.Allocator_Error
-	t.text, text_err = make([dynamic]u8, 0, 0, h.alloc)
-	if text_err != nil {
-		return {}, {kind = .OutOfMemory}
+	if e := prepare_turn_frames(&t, model, input.prompt); e.kind != .None {
+		return {}, e
 	}
 	wire.wipe_arena_init(&t.tmp, scratch)
 	t.tmp_alloc = wire.wipe_arena_allocator(&t.tmp)
 	defer wire.wipe_arena_destroy(&t.tmp)
 
 	// Private scratch: HOME and temp paths for the child, removed with the turn.
-	root := h.options.scratch_root
-	if root == "" {
-		root = os.get_env("TMPDIR", h.alloc)
+	private_dir, home, tmp, dir_err := create_private_dir(h, sink)
+	if dir_err.kind != .None {
+		return {}, dir_err
 	}
-	if len(root) > 1 && root[len(root) - 1] == '/' {
-		root = root[:len(root) - 1]
-	}
-	wd := h.options.working_dir
-	if !process.abs_clean(root) || process.under(root, wd) || process.under(wd, root) {
-		return {}, invalid("invalid scratch root")
-	}
-	template, joined := join2(root, "/pi-XXXXXX", h.alloc)
-	template_c, template_ok := process.to_cstr(template, h.alloc)
-	if !joined || !template_ok {
-		return {}, {kind = .OutOfMemory}
-	}
-	if posix.mkdtemp(([^]byte)(template_c)) == nil {
-		return {}, {kind = .Transport, message = "private directory unavailable"}
-	}
-	private_dir := string(template_c)
 	defer {
 		_ = os.remove_all(private_dir)
-	}
-	home, home_ok := join2(private_dir, "/home", h.alloc)
-	tmp, tmp_ok := join2(private_dir, "/tmp", h.alloc)
-	if !home_ok || !tmp_ok {
-		return {}, {kind = .OutOfMemory}
-	}
-	if sink.protect != nil && !sink.protect(sink.ctx, private_dir) {
-		return {}, {kind = .OutOfMemory}
-	}
-	if os.make_directory(home) != nil || os.make_directory(tmp) != nil {
-		return {}, {kind = .Transport, message = "private directory setup failed"}
 	}
 
 	if e := launch(&t.owner, h.options, model, credential, "", home, tmp, cancel, h.deadline, h.alloc); e.kind != .None {

@@ -81,11 +81,13 @@ launch :: proc(out: ^Launch, o: ^Options, model, credential: string, tools_csv, 
 	entries[1] = {"TMP", tmp}
 	entries[2] = {"TEMP", tmp}
 	entries[3] = {"TMPDIR", tmp}
-	names = {"HOME", "TMP", "TEMP", "TMPDIR", CREDENTIAL_NAME}
 	selected := 4
 	if credential != "" {
 		entries[4] = {CREDENTIAL_NAME, credential}
 		selected = 5
+	}
+	for i in 0 ..< selected {
+		names[i] = entries[i].name
 	}
 	plan, plan_ok := process.plan_env(names[:selected], entries[:selected], entries[:0])
 	if !plan_ok || plan.bytes + bytes > process.ARG_ENV_BYTES_LIMIT {

@@ -11,6 +11,12 @@ import "core:c"
 import "core:os"
 import "core:strings"
 
+// Fixture-local oracle values, deliberately not taken from production packages.
+SIGTERM :: 15
+SIG_IGN :: 1
+FRAME_CAP_BYTES :: 1024 * 1024
+TEXT_CAP_BYTES :: 4 * 1024 * 1024
+
 foreign import libc "system:c"
 @(default_calling_convention = "c")
 foreign libc {
@@ -127,7 +133,7 @@ on_prompt :: proc(id: string) -> bool {
 		line("{bad")
 		return true
 	case "oversized":
-		big := make([]u8, 1024 * 1024 + 1)
+		big := make([]u8, FRAME_CAP_BYTES + 1)
 		for &b in big {
 			b = 'x'
 		}
@@ -264,7 +270,7 @@ on_prompt :: proc(id: string) -> bool {
 		for _ in 0 ..< 4 {
 			line(delta_frame(string(chunk)))
 		}
-		remainder := 4 * 1024 * 1024 - 4_000_000
+		remainder := TEXT_CAP_BYTES - 4_000_000
 		if scenario == "cap_text_over" {
 			remainder += 1
 		}
@@ -319,7 +325,7 @@ after_eof :: proc() {
 	case "held_pipe":
 		pid := fork()
 		if pid == 0 {
-			signal(15, rawptr(uintptr(1)))
+			signal(SIGTERM, rawptr(uintptr(SIG_IGN)))
 			sleep(30)
 			_exit(0)
 		}
@@ -353,7 +359,7 @@ main :: proc() {
 			_exit(97)
 		}
 	}
-	if len(args) > len(expected) && (args[11] != "--provider" || args[12] != "openrouter" || args[13] != "--model") {
+	if len(args) > len(expected) && (args[len(expected)] != "--provider" || args[len(expected) + 1] != "openrouter" || args[len(expected) + 2] != "--model") {
 		_exit(97)
 	}
 	if env_present("PI_TEST_CANARY") || env_present("PATH") || env_present("USER") || env_present("SHELL") {
@@ -389,7 +395,7 @@ main :: proc() {
 	case "cancel", "stall", "dialog", "unknown_dialog":
 		// Dialog scenarios ignore TERM so bytes already in the pipe (the
 		// cancel response) are read and logged before EOF ends the child.
-		signal(15, rawptr(uintptr(1)))
+		signal(SIGTERM, rawptr(uintptr(SIG_IGN)))
 	}
 	if scenario == "silent" {
 		sleep(30)

@@ -177,7 +177,7 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
       text = part
      }
      msg, has_msg, valid_msg := wire.json_string(update, "messageId")
-     if !valid_msg || (has_msg && (len(msg) > 1024 || strings.trim_space(msg) == "")) { return {}, {kind = .Protocol, message = "invalid message ID", unknown_outcome = unknown_outcome(state^)} }
+     if !valid_msg || (has_msg && (len(msg) > MESSAGE_ID_LIMIT || strings.trim_space(msg) == "")) { return {}, {kind = .Protocol, message = "invalid message ID", unknown_outcome = unknown_outcome(state^)} }
      e: agent.Agent_Error
      if typ == "agent_thought_chunk" { e = output_thinking(&output, text, sink) } else { e = output_text(&output, msg, text, typ == "agent_message", sink) }
      if e.kind != .None { e.unknown_outcome = unknown_outcome(state^); return {}, e }

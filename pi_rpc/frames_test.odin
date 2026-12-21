@@ -132,7 +132,7 @@ errors_keep_only_a_status_and_a_fixed_code :: proc(t: ^testing.T) {
 	testing.expect(t, f.kind == .Failure && f.summary.status == 503 && f.summary.code == .Rate)
 	f, _ = classify(`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"399 other"}}`, alloc)
 	testing.expect(t, f.kind == .Failure && f.summary.status == 0 && f.summary.code == .None)
-	buf: [192]u8
+	buf: [ERROR_MESSAGE_BUF_BYTES]u8
 	text := provider_message(buf[:], {status = 429, code = .Tpm})
 	testing.expect_value(t, text, "pi RPC provider error status=429 provider_error_code=tpm_rate_limit_exceeded rate-limited; retryable")
 	testing.expect_value(t, provider_message(buf[:], {}), "pi RPC provider error")

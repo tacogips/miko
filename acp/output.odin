@@ -7,6 +7,7 @@ import "../wire"
 
 OUTPUT_LIMIT :: 1024 * 1024
 MESSAGE_LIMIT :: 1024
+MESSAGE_ID_LIMIT :: 1024
 EVENT_LIMIT :: 8 * 1024 * 1024
 
 Output_Message :: struct { id: string, size: int }
@@ -33,9 +34,23 @@ output_replace :: proc(s: ^Output_State, text: string, sink: agent.Event_Sink) -
  return output_update(s, "", text, true, true, sink)
 }
 
+// Moves the suffix after the replaced region of one message (offset, old_size)
+// to its new position and writes text at insert, in place and without
+// allocating a second snapshot. tail_end is the current text length.
+@(private)
+splice_output :: proc(buffer: []byte, offset, old_size, new_size, tail_end, insert: int, text: string) {
+ tail_start := offset + old_size
+ if offset + new_size > tail_start {
+  for i := tail_end; i > tail_start; i -= 1 { buffer[offset+new_size+i-tail_start-1] = buffer[i-1] }
+ } else {
+  for i := tail_start; i < tail_end; i += 1 { buffer[offset+new_size+i-tail_start] = buffer[i] }
+ }
+ copy(buffer[insert:], transmute([]byte)text)
+}
+
 output_update :: proc(s: ^Output_State, id, text: string, whole, replace: bool, sink: agent.Event_Sink) -> agent.Agent_Error {
  if s.terminal { return {} }
- if len(id) > 1024 { return {kind = .Protocol, message = "invalid message ID"} }
+ if len(id) > MESSAGE_ID_LIMIT { return {kind = .Protocol, message = "invalid message ID"} }
  live := s.messages[:]
  current := len(s.text)
  if replace { live = nil; current = 0 }
@@ -106,15 +121,7 @@ output_update :: proc(s: ^Output_State, id, text: string, whole, replace: bool, 
  }
  insert := offset
  if !whole { insert += old_size }
- tail_start := offset + old_size
- tail_end := len(s.text)
- // Move the suffix backwards or forwards without allocating a second snapshot.
- if offset + new_size > tail_start {
-  for i := tail_end; i > tail_start; i -= 1 { s.buffer[offset+new_size+i-tail_start-1] = s.buffer[i-1] }
- } else {
-  for i := tail_start; i < tail_end; i += 1 { s.buffer[offset+new_size+i-tail_start] = s.buffer[i] }
- }
- copy(s.buffer[insert:], transmute([]byte)text)
+ splice_output(s.buffer, offset, old_size, new_size, len(s.text), insert, text)
  s.messages[index].size = new_size
  s.text = string(s.buffer[:size])
  s.event_bytes = charged

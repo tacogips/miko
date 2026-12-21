@@ -26,6 +26,8 @@ foreign libc {
 	setenv :: proc(name, value: cstring, overwrite: c.int) -> c.int ---
 }
 
+WNOHANG :: 1 // waitpid option: return at once when no child has changed state
+
 fixture, root, scratch: string
 counter: int
 
@@ -39,7 +41,7 @@ expect :: proc(ok: bool, what: string, loc := #caller_location) {
 open_descriptors :: proc() -> int {
 	count := 0
 	for fd in 0 ..< 1024 {
-		if posix.fcntl(posix.FD(fd), posix.FCNTL_Cmd(1)) >= 0 {
+		if posix.fcntl(posix.FD(fd), posix.FCNTL_Cmd.GETFD) >= 0 {
 			count += 1
 		}
 	}
@@ -49,7 +51,7 @@ open_descriptors :: proc() -> int {
 // No child of this process may remain, running or waitable.
 no_children :: proc() -> bool {
 	status: c.int
-	return waitpid(-1, &status, 1) == -1
+	return waitpid(-1, &status, WNOHANG) == -1
 }
 
 slurp :: proc(path: string) -> string {

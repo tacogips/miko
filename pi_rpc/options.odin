@@ -18,6 +18,7 @@ COMMAND_LIMIT :: 26 * 1024 * 1024 // every encoded command together
 ID_LIMIT :: 256 // longest peer dialog ID that is echoed back
 PATH_LIMIT :: 1024
 MODEL_LIMIT :: 256
+TOOL_NAME_LIMIT :: 64
 TURN_DEFAULT_MS :: 120_000
 TURN_MAX_MS :: 86_400_000
 ABORT_MS :: 100 // separate cap for abort and dialog responses
@@ -100,7 +101,7 @@ model_choice :: proc(o: ^Options, model: string) -> (selected: string, err: agen
 }
 
 tool_syntax :: proc(t: string) -> bool {
-	if len(t) == 0 || len(t) > 64 {
+	if len(t) == 0 || len(t) > TOOL_NAME_LIMIT {
 		return false
 	}
 	for i in 0 ..< len(t) {

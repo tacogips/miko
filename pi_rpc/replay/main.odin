@@ -147,9 +147,11 @@ field_int :: proc(s: q.Row, name: string, actual: int) -> bool {
 	return true
 }
 
+UNMAPPED_SUMMARY_ID :: -9 // a summary the model does not enumerate
+
 summary_id :: proc(s: pi.Summary) -> int {
 	if s.code != .None {
-		return -9
+		return UNMAPPED_SUMMARY_ID
 	}
 	switch s.status {
 	case 0:
@@ -159,7 +161,7 @@ summary_id :: proc(s: pi.Summary) -> int {
 	case 500:
 		return 2
 	}
-	return -9
+	return UNMAPPED_SUMMARY_ID
 }
 
 matches :: proc(m: ^pi.Machine, row: q.Row) -> bool {

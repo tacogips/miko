@@ -17,6 +17,14 @@ Command :: enum u8 {
 
 HEX :: "0123456789abcdef"
 
+// Matches the UTF-8 encoding of U+2028 or U+2029 at s[i]; returns the code point.
+line_separator_rune :: proc(s: string, i: int) -> (r: u32, ok: bool) {
+	if s[i] == 0xE2 && i + 2 < len(s) && s[i + 1] == 0x80 && (s[i + 2] == 0xA8 || s[i + 2] == 0xA9) {
+		return 0x2028 if s[i + 2] == 0xA8 else 0x2029, true
+	}
+	return 0, false
+}
+
 // Exact length of the JSON string body (no quotes) for s.
 escaped_len :: proc(s: string) -> int {
 	n := 0
@@ -28,11 +36,13 @@ escaped_len :: proc(s: string) -> int {
 			n += 2
 		case b < 0x20:
 			n += 6
-		case b == 0xE2 && i + 2 < len(s) && s[i + 1] == 0x80 && (s[i + 2] == 0xA8 || s[i + 2] == 0xA9):
-			n += 6
-			i += 2
 		case:
-			n += 1
+			if _, sep := line_separator_rune(s, i); sep {
+				n += 6
+				i += 2
+			} else {
+				n += 1
+			}
 		}
 		i += 1
 	}
@@ -85,11 +95,13 @@ put_escaped :: proc(w: ^Writer, s: string) {
 			put(w, `\t`)
 		case b < 0x20:
 			put_unicode(w, u32(b))
-		case b == 0xE2 && i + 2 < len(s) && s[i + 1] == 0x80 && (s[i + 2] == 0xA8 || s[i + 2] == 0xA9):
-			put_unicode(w, 0x2028 if s[i + 2] == 0xA8 else 0x2029)
-			i += 2
 		case:
-			put_byte(w, b)
+			if r, sep := line_separator_rune(s, i); sep {
+				put_unicode(w, r)
+				i += 2
+			} else {
+				put_byte(w, b)
+			}
 		}
 		i += 1
 	}

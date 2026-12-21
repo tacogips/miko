@@ -42,7 +42,7 @@ command_encoding_is_exact_and_escapes_separators :: proc(t: ^testing.T) {
 
 @(test)
 ids_format_and_count_digits :: proc(t: ^testing.T) {
-	buf: [32]u8
+	buf: [ID_BUF_BYTES]u8
 	testing.expect_value(t, format_id(buf[:], 0), "noko-0")
 	testing.expect_value(t, format_id(buf[:], 9), "noko-9")
 	testing.expect_value(t, format_id(buf[:], 10), "noko-10")
