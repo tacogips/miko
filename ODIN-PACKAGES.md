@@ -43,3 +43,10 @@ and the other drivers must not import it, and it imports none of them
 `cursor.Options` and `cursor.driver`. Only the pure settlement core in
 `machine.odin` stays visible so that `cursor/replay` can drive the production
 transitions from a separate package. Run `mise run test:cursor`.
+
+The httpturn driver depends only on agent and wire. Neutral packages and the
+other drivers must not import it, and it imports none of them
+(`verify:packages` enforces both directions). It has no process, file, socket,
+environment or credential access. The host supplies the synchronous transport,
+owns real sockets and applies authorization out of band. Its isolated build with
+only agent, wire and httpturn runs inside `mise run test:httpturn`.

@@ -39,7 +39,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor"]
+depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn"]
 
 [tasks."test:consumer"]
 depends = ["builds:prepare"]
@@ -166,13 +166,14 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 for pkg in agent process wire; do
-  python "$deps" "$pkg" --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid cursor
+  python "$deps" "$pkg" --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid cursor --forbid httpturn
 done
-python "$deps" claude --require agent --require process --require wire --forbid codex --forbid acp --forbid pi_rpc --forbid cursor
-python "$deps" codex --require agent --require process --require wire --forbid claude --forbid acp --forbid pi_rpc --forbid cursor
-python "$deps" acp --require agent --require process --require wire --forbid claude --forbid codex --forbid pi_rpc --forbid cursor
-python "$deps" pi_rpc --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid cursor
-python "$deps" cursor --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid pi_rpc
+python "$deps" claude --require agent --require process --require wire --forbid codex --forbid acp --forbid pi_rpc --forbid cursor --forbid httpturn
+python "$deps" codex --require agent --require process --require wire --forbid claude --forbid acp --forbid pi_rpc --forbid cursor --forbid httpturn
+python "$deps" acp --require agent --require process --require wire --forbid claude --forbid codex --forbid pi_rpc --forbid cursor --forbid httpturn
+python "$deps" pi_rpc --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid cursor --forbid httpturn
+python "$deps" cursor --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid httpturn
+python "$deps" httpturn --require agent --require wire --forbid process --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid cursor
 '''
 
 [tasks."test:neutral"]
@@ -294,4 +295,29 @@ for mode in debug speed; do
   mkdir "$work/consumer-$mode"
   python -I -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=300,check=True)' "$work/cursor-consumer-$mode" "$work/cursor-fixture" "$work/consumer-$mode"
 done
+'''
+
+[tasks."test:httpturn"]
+depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+.raven/raven lean prove httpturn/proofs/Settlement.lean
+.raven/raven quint check httpturn/settlement.qnt
+odin test httpturn -vet -debug -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$RAVEN_RUN_DIR/httpturn-debug"
+odin test httpturn -vet -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$RAVEN_RUN_DIR/httpturn-speed"
+odin build httpturn/replay -vet -out:"$RAVEN_RUN_DIR/httpturn-replay"
+quint test httpturn/settlement.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$RAVEN_RUN_DIR/{test}.itf.json"
+for trace in success status redirect admission missing empty duplicate trailer_duplicate late_content late_usage provider provider_unsent transport_clean transport_wrote stop_after_evidence expire revoke sink protocol second_send bad_frame absorb_success absorb_failure; do
+  test -s "$RAVEN_RUN_DIR/${trace}_run.itf.json"
+  "$RAVEN_RUN_DIR/httpturn-replay" "$RAVEN_RUN_DIR/${trace}_run.itf.json"
+done
+"$RAVEN_RUN_DIR/httpturn-replay" tests/httpturn/stop_after_evidence.itf.json
+python3 httpturn/tests/replay_mutations.py "$RAVEN_RUN_DIR/httpturn-replay" "$RAVEN_RUN_DIR"
+RAVEN_RUNNER=httpturn/replay .raven/raven quint test httpturn/settlement.qnt safe 100 30 12345
+for mode in none speed; do
+  odin build tests/httpturn/consumer -vet -o:"$mode" -out:"$RAVEN_RUN_DIR/httpturn-consumer-$mode"
+  "$RAVEN_RUN_DIR/httpturn-consumer-$mode"
+done
+python3 tests/httpturn/isolated.py
 '''

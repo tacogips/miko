@@ -181,3 +181,38 @@ out := agent.run_turn(cursor.driver(&opts), cfg, input, sink, cancel, allocator)
   HOME and TMPDIR, a Lean theorem over the settlement transitions and Quint
   traces replayed through the production transitions with negative controls.
   The models do not prove operating system behavior.
+
+## HTTP turn driver
+
+Import `httpturn` next to `agent` to serve CursorApi, OpenAi, OpenRouter,
+Anthropic and Gemini turns, and OpenRouter structural decisions, through a
+transport the host owns:
+
+```odin
+opts := httpturn.Options{
+    vendor      = .OpenAi,
+    grant       = {vendor = .OpenAi, provider = "openai", base = "https://api.openai.com/v1", class = .Public, revoked = host_revoked},
+    transport   = host_transport, // synchronous, streaming, applies authorization itself
+    clock       = host_clock,
+    deadline_ms = host_now + 120_000,
+}
+driver := httpturn.driver(&opts)
+outcome := agent.run_turn(driver, config, input, sink, cancel, allocator)
+```
+
+- The package opens no socket and reads no environment, file or credential. The
+  host transport owns connections and adds authorization out of band, so no
+  secret appears in a request, error or event.
+- The endpoint grant is exact. Redirects and provider fallback never happen, and
+  a non-2xx status is reported with its number as a known, non-retryable refusal.
+- A request is sent at most once. After a possible write a failure, stop or
+  deadline is reported as unknown-outcome, and success needs one valid vendor
+  terminal plus a clean end of response. A stop after the terminal is a failure.
+- Bounds: 64 MiB request and response, 16 MiB per SSE line and answer, 65,536
+  events, 64 KiB for the CursorApi body and 8 MiB for Decisions. Limits can only
+  be lowered.
+- `session_reuse`, credential, launch, `effort` and `output_schema` fields are
+  rejected, and `vendor_session_id` resumes OpenAi only. Search is enabled with
+  `Options.web_search`.
+- Live provider compatibility has not been validated. The offline suite uses a
+  synthetic transport. Run `mise run test:httpturn` and `mise run verify:packages`.

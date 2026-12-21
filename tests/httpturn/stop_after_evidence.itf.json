@@ -1,0 +1,8 @@
+{"#meta":{"format":"ITF","description":"Minimized regression: a stop after terminal evidence fails the turn with an unknown outcome and success is never reported"},"vars":["op","s"],"states":[
+{"op":"init","s":{"phase":"Idle","fault":"None","sends":0,"head":false,"evidence":false,"trailer":false,"emits":0,"stopped":false,"unknown":false,"retryable":false,"status":0}},
+{"op":"admit","s":{"phase":"Sent","fault":"None","sends":1,"head":false,"evidence":false,"trailer":false,"emits":0,"stopped":false,"unknown":false,"retryable":false,"status":0}},
+{"op":"head","s":{"phase":"Body","fault":"None","sends":1,"head":true,"evidence":false,"trailer":false,"emits":0,"stopped":false,"unknown":false,"retryable":false,"status":200}},
+{"op":"terminal","s":{"phase":"Evidence","fault":"None","sends":1,"head":true,"evidence":true,"trailer":false,"emits":0,"stopped":false,"unknown":false,"retryable":false,"status":200}},
+{"op":"cancel","s":{"phase":"Failed","fault":"Cancelled","sends":1,"head":true,"evidence":true,"trailer":false,"emits":0,"stopped":true,"unknown":true,"retryable":false,"status":200}},
+{"op":"eof","s":{"phase":"Failed","fault":"Cancelled","sends":1,"head":true,"evidence":true,"trailer":false,"emits":0,"stopped":true,"unknown":true,"retryable":false,"status":200}}
+]}
