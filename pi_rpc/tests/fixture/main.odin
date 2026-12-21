@@ -12,6 +12,7 @@ import "core:os"
 import "core:strings"
 
 // Fixture-local oracle values, deliberately not taken from production packages.
+SIGKILL :: 9
 SIGTERM :: 15
 SIG_IGN :: 1
 FRAME_CAP_BYTES :: 1024 * 1024
@@ -143,7 +144,7 @@ on_prompt :: proc(id: string) -> bool {
 	case "exit":
 		_exit(4)
 	case "die":
-		kill(getpid(), 9)
+		kill(getpid(), SIGKILL)
 	case "stale_reply":
 		respond("noko-1", "get_state", "{}")
 		return true
