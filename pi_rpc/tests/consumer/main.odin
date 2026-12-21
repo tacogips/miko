@@ -13,6 +13,7 @@ import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import "core:sys/posix"
 import a "../../../agent"
 import pi "../.."
@@ -543,7 +544,14 @@ main :: proc() {
 		r = execute({scenario = "held_pipe", turn_ms = 1500})
 		fail_turn(r, .Transport, "held pipe")
 		grandchild := pid_of(fmt.aprintf("%s/grandchild.pid", r.dir), "")
-		expect(grandchild == 0 || !alive(grandchild), "descendant holding the pipe killed")
+		// shutdown reaps the leader. The orphan's new parent reaps it
+		// asynchronously after the residual group receives SIGKILL.
+		expect(grandchild > 1, "held pipe fixture recorded the descendant")
+		start := time.tick_now()
+		for alive(grandchild) && time.tick_since(start) < pi.REAP_MAX_MS * time.Millisecond {
+			time.sleep(time.Millisecond)
+		}
+		expect(!alive(grandchild), "descendant holding the pipe killed")
 		finish(&r)
 	}
 

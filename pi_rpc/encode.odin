@@ -144,7 +144,7 @@ command_size :: proc(kind: Command, seq: u64, text: string) -> int {
 	case .Abort:
 		return len(`{"type":"abort","id":}`) + id_len(seq) + 1
 	case .Set_Model:
-		return len(`{"type":"set_model","id":,"provider":"openrouter","modelId":""}`) + id_len(seq) + escaped_len(text) + 1
+		return len(`{"type":"set_model","id":,"provider":"` + PROVIDER_NAME + `","modelId":""}`) + id_len(seq) + escaped_len(text) + 1
 	case .Prompt:
 		return len(`{"type":"prompt","id":,"message":""}`) + id_len(seq) + escaped_len(text) + 1
 	case .Dialog_Response:
@@ -174,7 +174,7 @@ encode_command :: proc(kind: Command, seq: u64, text: string, a: mem.Allocator) 
 	case .Set_Model:
 		put(&w, `{"type":"set_model","id":`)
 		put_id(&w, seq)
-		put(&w, `,"provider":"openrouter","modelId":"`)
+		put(&w, `,"provider":"` + PROVIDER_NAME + `","modelId":"`)
 		put_escaped(&w, text)
 		put(&w, `"}`)
 	case .Prompt:

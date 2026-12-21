@@ -321,7 +321,7 @@ on_response :: proc(t: ^Turn, f: Frame) -> agent.Agent_Error {
 			return proto("invalid pi RPC prompt disposition")
 		}
 	case "set_model":
-		if (f.has_provider && f.provider != "openrouter") || (f.has_model && f.model_id != t.expect_model) || (f.has_alt && f.alt_id != t.expect_model) {
+		if (f.has_provider && f.provider != PROVIDER_NAME) || (f.has_model && f.model_id != t.expect_model) || (f.has_alt && f.alt_id != t.expect_model) {
 			return proto("pi RPC model state contradicts the request")
 		}
 	}

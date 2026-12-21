@@ -23,6 +23,9 @@ TURN_MAX_MS :: 86_400_000
 ABORT_MS :: 100 // separate cap for abort and dialog responses
 GRACE_MAX_MS :: 500
 REAP_MAX_MS :: 2000
+// Reject unreasonable host input before applying the smaller execution caps.
+@(private) MAX_CLEANUP_OPTION_MS :: 60_000
+@(private) PROVIDER_NAME :: "openrouter"
 CREDENTIAL_NAME :: "OPENROUTER_API_KEY"
 CREDENTIAL_LIMIT :: 4096
 
@@ -190,7 +193,7 @@ build_argv :: proc(out: ^[ARGV_MAX]string, model, tools_csv: string) -> int {
 	}
 	if model != "" {
 		out[n] = "--provider"
-		out[n + 1] = "openrouter"
+		out[n + 1] = PROVIDER_NAME
 		out[n + 2] = "--model"
 		out[n + 3] = model
 		n += 4
@@ -219,7 +222,7 @@ validate_options :: proc(o: ^Options) -> agent.Agent_Error {
 	if o.scratch_root != "" && (!process.abs_clean(o.scratch_root) || len(o.scratch_root) > PATH_LIMIT) {
 		return invalid("invalid pi RPC scratch root")
 	}
-	if o.grace_ms > 60_000 || o.reap_ms > 60_000 || o.turn_ms > TURN_MAX_MS {
+	if o.grace_ms > MAX_CLEANUP_OPTION_MS || o.reap_ms > MAX_CLEANUP_OPTION_MS || o.turn_ms > TURN_MAX_MS {
 		return invalid("pi RPC budget exceeds limit")
 	}
 	return {}
