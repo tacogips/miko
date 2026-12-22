@@ -47,42 +47,29 @@ validate_input :: proc(input: agent.Turn_Input) -> agent.Agent_Error {
 // never grows. A growing buffer would strand an unwiped copy of the prompt in
 // scratch on every reallocation.
 
-// json_body_len is the encoded length of s between the quotes.
-@(private = "file")
-json_body_len :: proc(s: string) -> int {
-	n := 0
-	for i in 0 ..< len(s) {
-		ch := s[i]
-		switch ch {
-		case '"', '\\', '\n', '\r', '\t', 8, 12:
-			n += 2
-		case:
-			n += 6 if ch < 0x20 else 1
-		}
-	}
-	return n
-}
-
 @(private = "file")
 Out :: struct {
-	buf: []u8,
+	buf: []u8, // nil counts bytes without storing them
 	n:   int,
 }
 
 @(private = "file")
 out_raw :: proc(o: ^Out, s: string) {
-	copy(o.buf[o.n:], s)
+	if o.buf != nil {
+		copy(o.buf[o.n:], s)
+	}
 	o.n += len(s)
 }
 
 @(private = "file")
 out_byte :: proc(o: ^Out, b: u8) {
-	o.buf[o.n] = b
+	if o.buf != nil {
+		o.buf[o.n] = b
+	}
 	o.n += 1
 }
 
-// out_body writes s as JSON string content (no quotes). Capacity was
-// computed by json_body_len, so no write can run past buf.
+// out_body writes or counts s as JSON string content (no quotes).
 @(private = "file")
 out_body :: proc(o: ^Out, s: string) {
 	hex := "0123456789abcdef"
@@ -126,42 +113,81 @@ REQ_SUFFIX :: "]}}\n"
 @(private = "file")
 REQ_INSTRUCTIONS :: "Instructions:\n"
 
+// Every byte expands at most six times, so no count of an admitted input can
+// overflow, including where int has 32 bits.
+@(private = "file")
+REQ_FIXED_BOUND :: len(REQ_PREFIX) + 2 * (len(REQ_BLOCK_OPEN) + len(REQ_BLOCK_CLOSE)) +
+	6 * len(REQ_INSTRUCTIONS) + len(",") + len(REQ_SUFFIX)
+#assert(REQ_FIXED_BOUND + 6 * MAX_TURN_LIMIT < max(i32))
+
+// out_record is the single record layout behind sizing and writing.
+@(private = "file")
+out_record :: proc(o: ^Out, prompt, system_prompt: string, with_system: bool) {
+	out_raw(o, REQ_PREFIX)
+	if with_system {
+		// A separate user-role block, then a comma.
+		out_raw(o, REQ_BLOCK_OPEN)
+		out_body(o, REQ_INSTRUCTIONS)
+		out_body(o, system_prompt)
+		out_raw(o, REQ_BLOCK_CLOSE)
+		out_byte(o, ',')
+	}
+	out_raw(o, REQ_BLOCK_OPEN)
+	out_body(o, prompt)
+	out_raw(o, REQ_BLOCK_CLOSE)
+	out_raw(o, REQ_SUFFIX)
+}
+
+// request_bytes measures the stdin record, including its final LF, that the
+// driver would write for these strings. An empty system_prompt adds no block.
+// It returns (size, true) when 1 <= frame_cap <= MAX_TURN_LIMIT and the record
+// fits, otherwise (0, false). Pass the max_frame_bytes given to the driver.
+// A zero driver option selects DEFAULT_FRAME_BYTES, but zero is rejected here.
+// Success says nothing about input validity. The strings are only read, and
+// nothing is allocated, retained or logged.
+request_bytes :: proc(prompt, system_prompt: string, frame_cap: u64) -> (size: u64, ok: bool) {
+	if frame_cap < 1 || frame_cap > MAX_TURN_LIMIT {
+		return 0, false
+	}
+	with_system := system_prompt != ""
+	fixed: Out
+	out_record(&fixed, "", "", with_system)
+	// Reject raw lengths that cannot fit before reading either string.
+	left := frame_cap
+	if u64(fixed.n) > left {
+		return 0, false
+	}
+	left -= u64(fixed.n)
+	if u64(len(prompt)) > left {
+		return 0, false
+	}
+	left -= u64(len(prompt))
+	if u64(len(system_prompt)) > left {
+		return 0, false
+	}
+	count: Out
+	out_record(&count, prompt, system_prompt, with_system)
+	if u64(count.n) > frame_cap {
+		return 0, false
+	}
+	return u64(count.n), true
+}
+
 // build_request encodes the single stdin record plus LF. Returned storage is
 // exactly sized, scratch-owned, and wiped by the caller after the attempt.
 // Every rejection happens before any byte of prompt data is copied.
 build_request :: proc(h: ^Handle, input: agent.Turn_Input, a: mem.Allocator) -> (req: []u8, err: agent.Agent_Error) {
-	frame_cap := h.limits.max_frame_bytes
-	if u64(len(input.prompt)) + u64(len(h.system_prompt)) >= frame_cap {
+	total, fits := request_bytes(input.prompt, h.system_prompt, h.limits.max_frame_bytes)
+	if !fits {
 		return nil, make_error(.InvalidParams, 0, "request exceeds the frame limit")
 	}
-	total := len(REQ_PREFIX) + len(REQ_BLOCK_OPEN) + json_body_len(input.prompt) +
-	         len(REQ_BLOCK_CLOSE) + len(REQ_SUFFIX)
-	if h.system_prompt != "" {
-		// A separate user-role block, then a comma.
-		total += len(REQ_BLOCK_OPEN) + json_body_len(REQ_INSTRUCTIONS) + json_body_len(h.system_prompt) +
-		         len(REQ_BLOCK_CLOSE) + 1
-	}
-	if u64(total) > frame_cap {
-		return nil, make_error(.InvalidParams, 0, "request exceeds the frame limit")
-	}
-	buf, merr := make([]u8, total, a)
+	buf, merr := make([]u8, int(total), a)
 	if merr != nil {
 		return nil, make_error(.OutOfMemory, 0, "")
 	}
 	o := Out{buf = buf}
-	out_raw(&o, REQ_PREFIX)
-	if h.system_prompt != "" {
-		out_raw(&o, REQ_BLOCK_OPEN)
-		out_body(&o, REQ_INSTRUCTIONS)
-		out_body(&o, h.system_prompt)
-		out_raw(&o, REQ_BLOCK_CLOSE)
-		out_byte(&o, ',')
-	}
-	out_raw(&o, REQ_BLOCK_OPEN)
-	out_body(&o, input.prompt)
-	out_raw(&o, REQ_BLOCK_CLOSE)
-	out_raw(&o, REQ_SUFFIX)
-	if o.n != total {
+	out_record(&o, input.prompt, h.system_prompt, h.system_prompt != "")
+	if o.n != int(total) {
 		// Unreachable by construction; fail closed and wipe rather than send.
 		mem.zero_explicit(raw_data(buf), len(buf))
 		return nil, make_error(.Internal, 0, "request sizing mismatch")

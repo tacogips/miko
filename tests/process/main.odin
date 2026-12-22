@@ -11,6 +11,15 @@ main :: proc() {
 	cfg.executable = os.args[1]
 	cfg.env = []a.Env_Entry{{"PATH","/usr/bin:/bin"}}
 	assert(len(os.args) == 5)
+	// Handle-free prompt admission as a consumer calls it, with an 8 MiB cap.
+	{
+		size, fits := c.request_bytes("hello", "", 8 * 1024 * 1024)
+		assert(fits && size == 85)
+		exact, at_cap := c.request_bytes("hello", "", size)
+		assert(at_cap && exact == size)
+		short, below := c.request_bytes("hello", "", size - 1)
+		assert(!below && short == 0)
+	}
 	// The last scenario directory is the fixed-effort case: the fixture asserts
 	// the exact argv (model pair then one "--effort medium" pair).
 	{

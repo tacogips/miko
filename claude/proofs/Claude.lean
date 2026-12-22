@@ -265,6 +265,213 @@ theorem layout_monotone_in_model (base m n ptr : Nat) (medium : Bool) (h : m ≤
   unfold layoutBytes
   omega
 
+-- Request sizing (claude/request.odin `out_body`, `out_record`, `request_bytes`).
+-- Bytes are naturals and fragments are lists. Native tests check that the Odin
+-- writer matches this model.
+
+def hexDigit (n : Nat) : Nat := if n < 10 then 48 + n else 87 + n
+
+def emitByte (b : Nat) : List Nat :=
+  if b = 34 then [92, 34]
+  else if b = 92 then [92, 92]
+  else if b = 10 then [92, 110]
+  else if b = 13 then [92, 114]
+  else if b = 9 then [92, 116]
+  else if b = 8 then [92, 98]
+  else if b = 12 then [92, 102]
+  else if b < 32 then [92, 117, 48, 48, hexDigit (b / 16), hexDigit (b % 16)]
+  else [b]
+
+def bodyEmit : List Nat → List Nat
+  | [] => []
+  | b :: s => emitByte b ++ bodyEmit s
+
+/-- The count-mode cursor: advance by each emitted fragment, store nothing. -/
+def bodyCount (n : Nat) : List Nat → Nat
+  | [] => n
+  | b :: s => bodyCount (n + (emitByte b).length) s
+
+theorem emit_len_bounds (b : Nat) : 1 ≤ (emitByte b).length ∧ (emitByte b).length ≤ 6 := by
+  unfold emitByte
+  repeat' split
+  all_goals simp
+
+theorem body_count_exact (s : List Nat) (n : Nat) :
+    bodyCount n s = n + (bodyEmit s).length := by
+  induction s generalizing n with
+  | nil => rfl
+  | cons b s ih =>
+    simp only [bodyCount, bodyEmit, ih, List.length_append]
+    omega
+
+theorem body_bounds (s : List Nat) :
+    s.length ≤ (bodyEmit s).length ∧ (bodyEmit s).length ≤ 6 * s.length := by
+  induction s with
+  | nil => exact ⟨Nat.le_refl 0, Nat.le_refl 0⟩
+  | cons b s ih =>
+    have h := emit_len_bounds b
+    simp only [bodyEmit, List.length_append, List.length_cons]
+    omega
+
+structure Frags where
+  pre : List Nat
+  opn : List Nat
+  clo : List Nat
+  suf : List Nat
+  label : List Nat
+
+/-- `none` is the layout without a system block. -/
+def sysEmit (f : Frags) : Option (List Nat) → List Nat
+  | none => []
+  | some s => f.opn ++ bodyEmit f.label ++ bodyEmit s ++ f.clo ++ [44]
+
+def sysCount (f : Frags) (n : Nat) : Option (List Nat) → Nat
+  | none => n
+  | some s => bodyCount (bodyCount (n + f.opn.length) f.label) s + f.clo.length + 1
+
+/-- `suf` carries the single final LF. -/
+def recordEmit (f : Frags) (sys : Option (List Nat)) (prompt : List Nat) : List Nat :=
+  f.pre ++ sysEmit f sys ++ f.opn ++ bodyEmit prompt ++ f.clo ++ f.suf
+
+def recordCount (f : Frags) (sys : Option (List Nat)) (prompt : List Nat) : Nat :=
+  bodyCount (sysCount f f.pre.length sys + f.opn.length) prompt + f.clo.length + f.suf.length
+
+theorem sys_count_exact (f : Frags) (n : Nat) (sys : Option (List Nat)) :
+    sysCount f n sys = n + (sysEmit f sys).length := by
+  cases sys with
+  | none => rfl
+  | some s =>
+    simp only [sysCount, sysEmit, body_count_exact, List.length_append, List.length_cons,
+      List.length_nil]
+    omega
+
+theorem record_count_exact (f : Frags) (sys : Option (List Nat)) (prompt : List Nat) :
+    recordCount f sys prompt = (recordEmit f sys prompt).length := by
+  unfold recordCount recordEmit
+  simp only [body_count_exact, sys_count_exact, List.length_append]
+
+def layoutOf : List Nat → Option (List Nat)
+  | [] => none
+  | b :: s => some (b :: s)
+
+def blankSys : Option (List Nat) → Option (List Nat)
+  | none => none
+  | some _ => some []
+
+def fixedCost (f : Frags) (sys : Option (List Nat)) : Nat := recordCount f (blankSys sys) []
+
+def sysBodyLen : Option (List Nat) → Nat
+  | none => 0
+  | some s => (bodyEmit s).length
+
+theorem record_decomposes (f : Frags) (sys : Option (List Nat)) (prompt : List Nat) :
+    recordCount f sys prompt = fixedCost f sys + (bodyEmit prompt).length + sysBodyLen sys := by
+  cases sys with
+  | none =>
+    simp only [fixedCost, blankSys, sysBodyLen, recordCount, sysCount, body_count_exact,
+      bodyEmit, List.length_nil]
+    omega
+  | some s =>
+    simp only [fixedCost, blankSys, sysBodyLen, recordCount, sysCount, body_count_exact,
+      bodyEmit, List.length_nil]
+    omega
+
+theorem sys_len_bounds (sys : List Nat) :
+    sys.length ≤ sysBodyLen (layoutOf sys) ∧ sysBodyLen (layoutOf sys) ≤ 6 * sys.length := by
+  cases sys with
+  | nil => exact ⟨Nat.le_refl 0, Nat.le_refl 0⟩
+  | cons b s => exact body_bounds (b :: s)
+
+/-- The guards in evaluation order. Each subtraction follows its own check. -/
+def requestBytes (f : Frags) (sys prompt : List Nat) (cap maxCap : Nat) : Option Nat :=
+  if 1 ≤ cap ∧ cap ≤ maxCap then
+    if fixedCost f (layoutOf sys) ≤ cap then
+      if prompt.length ≤ cap - fixedCost f (layoutOf sys) then
+        if sys.length ≤ cap - fixedCost f (layoutOf sys) - prompt.length then
+          if recordCount f (layoutOf sys) prompt ≤ cap then
+            some (recordCount f (layoutOf sys) prompt)
+          else none
+        else none
+      else none
+    else none
+  else none
+
+/-- Success is exactly a valid cap and a fitting record, with its exact length. -/
+theorem request_some_iff (f : Frags) (sys prompt : List Nat) (cap maxCap n : Nat) :
+    requestBytes f sys prompt cap maxCap = some n ↔
+      (1 ≤ cap ∧ cap ≤ maxCap ∧ recordCount f (layoutOf sys) prompt = n ∧ n ≤ cap) := by
+  have hd := record_decomposes f (layoutOf sys) prompt
+  have hs := sys_len_bounds sys
+  have hp := body_bounds prompt
+  by_cases hc : 1 ≤ cap ∧ cap ≤ maxCap
+  · by_cases hn : recordCount f (layoutOf sys) prompt ≤ cap
+    · have h1 : fixedCost f (layoutOf sys) ≤ cap := by omega
+      have h2 : prompt.length ≤ cap - fixedCost f (layoutOf sys) := by omega
+      have h3 : sys.length ≤ cap - fixedCost f (layoutOf sys) - prompt.length := by omega
+      unfold requestBytes
+      rw [ite_eq_left hc, ite_eq_left h1, ite_eq_left h2, ite_eq_left h3, ite_eq_left hn]
+      constructor
+      · intro h
+        injection h with h
+        exact ⟨hc.1, hc.2, h, by omega⟩
+      · intro h
+        rw [h.2.2.1]
+    · have hnone : requestBytes f sys prompt cap maxCap = none := by
+        unfold requestBytes
+        rw [ite_eq_left hc]
+        split
+        · split
+          · split
+            · rfl
+            · rfl
+          · rfl
+        · rfl
+      rw [hnone]
+      constructor
+      · intro h
+        cases h
+      · intro h
+        exact absurd (Nat.le_trans (Nat.le_of_eq h.2.2.1) h.2.2.2) hn
+  · unfold requestBytes
+    rw [ite_eq_right hc]
+    constructor
+    · intro h
+      cases h
+    · intro h
+      exact absurd ⟨h.1, h.2.1⟩ hc
+
+theorem preflight_no_underflow (fixed p s cap : Nat) (h1 : fixed ≤ cap)
+    (h2 : p ≤ cap - fixed) (h3 : s ≤ cap - fixed - p) : fixed + p + s ≤ cap := by
+  omega
+
+/-- Once the raw lengths are admitted the final count, and so every earlier
+cursor value, fits a signed 32-bit integer. -/
+theorem record_count_bounded (f : Frags) (sys prompt : List Nat) (cap : Nat)
+    (hcap : cap ≤ 67108864)
+    (h : fixedCost f (layoutOf sys) + prompt.length + sys.length ≤ cap) :
+    recordCount f (layoutOf sys) prompt < 2147483648 := by
+  have hd := record_decomposes f (layoutOf sys) prompt
+  have hs := sys_len_bounds sys
+  have hp := body_bounds prompt
+  omega
+
+/-- Fragment lengths of the current record. Only the label and suffix bytes matter. -/
+def reqFrags : Frags :=
+  { pre := List.replicate 51 0, opn := List.replicate 23 0, clo := List.replicate 2 0,
+    suf := [93, 125, 125, 10],
+    label := [73, 110, 115, 116, 114, 117, 99, 116, 105, 111, 110, 115, 58, 10] }
+
+example : fixedCost reqFrags none = 80 := by decide
+example : fixedCost reqFrags (some []) = 121 := by decide
+set_option maxRecDepth 4096 in
+example : (bodyEmit (List.range 32)).length = 172 := by decide
+example : requestBytes reqFrags [] [] 80 67108864 = some 80 := by decide
+example : requestBytes reqFrags [] [] 79 67108864 = none := by decide
+example : requestBytes reqFrags [] [] 0 67108864 = none := by decide
+example : requestBytes reqFrags [] [] 67108865 67108864 = none := by decide
+example : requestBytes reqFrags [34] [1] 129 67108864 = some 129 := by decide
+example : requestBytes reqFrags [34] [1] 128 67108864 = none := by decide
+
 -- Boundary vectors mirrored by wire/bounds_test.odin and claude/bounds_test.odin.
 example : authorizedEffort .medium = true := by decide
 example : authorizedEffort .none = false := by decide
