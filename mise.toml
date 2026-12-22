@@ -153,6 +153,9 @@ work="$RAVEN_RUN_DIR"
 odin build codex/tests/fixture -vet -out:"$work/codex-fixture"
 for mode in none speed; do
   odin test codex -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/native"
+  odin build codex/tests/consumer -vet -o:"$mode" -out:"$work/peer-consumer-$mode"
+  mkdir "$work/peer-$mode"
+  "$work/peer-consumer-$mode" "$work/codex-fixture" "$work/peer-$mode"
 done
 '''
 

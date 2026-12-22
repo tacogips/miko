@@ -223,11 +223,88 @@ expect_response :: proc(want: string) {
 	expect_line(want)
 }
 
+// --- peer observation -------------------------------------------------------------------
+
+// The observation scenarios use a multibyte thread id (9 decoded bytes) and keep
+// a transcript of every line received so a consumer can compare wire traffic.
+PEER_T :: `"threadId":"thr-é€","turnId":"turn-1"`
+
+transcript: [dynamic]u8
+
+peer_receive :: proc() -> (string, bool) {
+	got, ok := next_line()
+	if ok {
+		append(&transcript, ..transmute([]u8)got)
+		append(&transcript, u8('\n'))
+		if os.write_entire_file("transcript", transcript[:]) != nil {
+			exit(98)
+		}
+	}
+	return got, ok
+}
+
+peer_expect :: proc(want: string) {
+	got, ok := peer_receive()
+	if !ok || got != want {
+		exit(95)
+	}
+}
+
+peer_finish :: proc() {
+	for {
+		if _, ok := peer_receive(); !ok {
+			break
+		}
+	}
+	sleep_forever()
+}
+
+// peer_session requires the exact startup denial responses before it answers
+// thread/start in the denied startup scenario.
+peer_session :: proc(cwd, name: string) {
+	peer_expect(INIT_LINE)
+	line(strings.concatenate({`{"id":1,"result":{"codexHome":"`, codex_home, `"}}`}))
+	peer_expect(INITIALIZED_LINE)
+	got, ok := peer_receive()
+	if !ok || !strings.has_prefix(got, strings.concatenate({THREAD_PREFIX, cwd, THREAD_MID})) {
+		exit(95)
+	}
+	if name == "peer_startup" {
+		line(`{"id":"s1","method":"item/commandExecution/requestApproval","params":{}}`)
+		peer_expect(`{"id":"s1","result":{"decision":"denied"}}`)
+		line(`{"id":"s2","method":"some/unknown","params":{}}`)
+		peer_expect(`{"id":"s2","error":{"code":-32601,"message":"method not supported"}}`)
+	}
+	line(`{"id":2,"result":{"thread":{"id":"thr-\u00e9\u20ac"}}}`)
+	peer_expect(`{"id":3,"method":"turn/start","params":{"threadId":"thr-é€","input":[{"type":"text","text":"hello"}]}}`)
+	line(REPLY3)
+	line(`{"method":"item/agentMessage/delta","params":{` + PEER_T + `,"itemId":"m1","delta":"Hel"}}`)
+	if name != "peer_startup" {
+		line(`{"id":20,"method":"item/fileChange/requestApproval","params":{` + PEER_T + `}}`)
+		peer_expect(`{"id":20,"result":{"decision":"denied"}}`)
+	}
+	if name == "peer_cancel" {
+		peer_expect(`{"id":4,"method":"turn/interrupt","params":{"threadId":"thr-é€","turnId":"turn-1"}}`)
+		line(`{"id":4,"result":{}}`)
+		line(`{"method":"turn/completed","params":{"threadId":"thr-é€","turn":{"id":"turn-1","status":"interrupted"}}}`)
+		peer_finish()
+	}
+	line(`{"method":"item/agentMessage/delta","params":{` + PEER_T + `,"itemId":"m1","delta":"lo"}}`)
+	status := "failed" if name == "peer_failed" else "completed"
+	line(strings.concatenate({`{"method":"turn/completed","params":{"threadId":"thr-é€","turn":{"id":"turn-1","status":"`, status, `"}}}`}))
+	peer_finish()
+}
+
 main :: proc() {
 	cwd := cwd_path()
 	name := scenario_name(cwd)
 	check_argv(name)
 	check_env(cwd)
+
+	switch name {
+	case "peer_startup", "peer_clean", "peer_failed", "peer_cancel":
+		peer_session(cwd, name)
+	}
 
 	switch name {
 	case "exit_early":
