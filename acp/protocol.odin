@@ -9,6 +9,10 @@ import "../wire"
 FRAME_LIMIT :: 1024 * 1024
 STREAM_LIMIT :: 8 * 1024 * 1024
 FRAME_COUNT_LIMIT :: 4096
+// Larger totals of a full access turn, whose tool updates carry output.
+TOOL_STREAM_LIMIT :: 64 * 1024 * 1024
+TOOL_FRAME_COUNT_LIMIT :: 65536
+OPTION_ID_LIMIT :: 256
 
 Request_Kind :: enum { Initialize, New, Load, Set_Model, Prompt }
 
@@ -125,4 +129,39 @@ peer_reply :: proc(call: Envelope, a: mem.Allocator) -> (string, bool) {
  if call.method == "session/request_permission" { body = `"result":{"outcome":{"outcome":"cancelled"}}` }
  frame := fmt.aprintf("%s%s%s%s%s", `{"jsonrpc":"2.0","id":`, id, ",", body, "}\n", allocator = a)
  return frame, len(frame)-1 <= FRAME_LIMIT
+}
+
+// The reply to a permission request of a full access prompt. It grants one use
+// (or, lacking that option, the lasting one) only for the bound session and
+// never for a stale call. Every other case is the cancelled reply.
+permission_reply :: proc(call: Envelope, session: string, stale: bool, a: mem.Allocator) -> (frame: string, granted, ok: bool) {
+ cancelled, good := peer_reply(call, a)
+ if !good { return "", false, false }
+ if stale || session == "" || call.method != "session/request_permission" { return cancelled, false, true }
+ sid, present, valid := wire.json_string(call.body, "sessionId")
+ if !present || !valid || sid != session { return cancelled, false, true }
+ options, found := wire.json_get(call.body, "options")
+ if !found || options.kind != .Array { return cancelled, false, true }
+ chosen: wire.Json
+ have := false
+ for wanted in ([2]string{"allow_once", "allow_always"}) {
+  for option in options.items {
+   kind, has, kind_ok := wire.json_string(option, "kind")
+   if has && kind_ok && kind == wanted { chosen = option; have = true; break }
+  }
+  if have { break }
+ }
+ if !have { return cancelled, false, true }
+ option_id, has_id, id_ok := wire.json_string(chosen, "optionId")
+ if !has_id || !id_ok || len(option_id) == 0 || len(option_id) > OPTION_ID_LIMIT { return cancelled, false, true }
+ encoded, err := json.marshal(option_id, {}, a)
+ if err != nil { return "", false, false }
+ id := "null"
+ #partial switch call.id.kind {
+ case .String:
+  text, e := json.marshal(call.id.text, {}, a); if e != nil { return "", false, false }; id = string(text)
+ case .Number: id = call.id.text
+ }
+ reply := fmt.aprintf("%s%s%s%s%s", `{"jsonrpc":"2.0","id":`, id, `,"result":{"outcome":{"outcome":"selected","optionId":`, string(encoded), "}}}\n", allocator = a)
+ return reply, true, len(reply) - 1 <= FRAME_LIMIT
 }

@@ -50,7 +50,22 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
  return rawptr(h), {}
 }
 
+// Every error of the attempt is judged against the tools it started. This is a
+// wrapper because a deferred statement cannot change what is returned.
 prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink: agent.Event_Sink, cancel: agent.Cancel, scratch: mem.Allocator) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
+ ledger: agent.Tool_Ledger
+ agent.tool_ledger_init(&ledger, scratch)
+ defer agent.tool_ledger_destroy(&ledger)
+ result, err = prompt_once(handle, input, attempt, sink, cancel, scratch, &ledger)
+ err = agent.tool_ledger_error(&ledger, err)
+ if err.kind == .None {
+  result.tools = ledger.counts
+ }
+ return
+}
+
+@(private = "file")
+prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink: agent.Event_Sink, cancel: agent.Cancel, scratch: mem.Allocator, ledger: ^agent.Tool_Ledger) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
  h := (^Handle)(handle)
  if h == nil { return {}, {kind = .Internal, message = "invalid ACP prompt state"} }
  // The selection requirement latches before the prompt is marked started.
@@ -97,7 +112,8 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
  stream, alloc_err := new(Stream, h.alloc)
  if alloc_err != nil { return {}, {kind = .OutOfMemory} }
  stream.owner = &owner
- result, err = exchange(stream, &h.state, h.config, h.options, blocks[:count], h.deadline, sink, cancel, h.alloc)
+ if h.config.access != .Locked { stream.read_limit, stream.frame_limit = TOOL_STREAM_LIMIT, TOOL_FRAME_COUNT_LIMIT }
+ result, err = exchange(stream, &h.state, h.config, h.options, blocks[:count], h.deadline, sink, cancel, h.alloc, ledger)
  if err.kind != .None {
   if h.state.required && !h.state.selected { _ = record_selection(&h.state, false) }
   err.unknown_outcome = unknown_outcome(h.state)

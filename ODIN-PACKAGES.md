@@ -50,3 +50,9 @@ other drivers must not import it, and it imports none of them
 environment or credential access. The host supplies the synchronous transport,
 owns real sockets and applies authorization out of band. Its isolated build with
 only agent, wire and httpturn runs inside `mise run test:httpturn`.
+
+Access levels (`agent.Access_Level`) and the tool ledger live in `agent`; each
+driver owns its vendor mapping and its own refusal. `process` and `wire` know
+nothing about them. No package or import edge was added. `mise run
+verify:full-access` builds a consumer of all five CLI drivers against one
+offline fixture and runs mutation controls on a copy of the sources.

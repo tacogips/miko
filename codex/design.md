@@ -131,3 +131,15 @@ mise run test
 ```
 
 The mutation command is an expected failure. The coordinator owns task integration and the full suite. This design step creates no executable, fixture, model, proof or verification log.
+
+## Access levels
+
+`.Locked` requires `Options.trusted_profile`; a tool level requires it to be
+false, since it asserts an executable that cannot run tools. At a tool level
+`thread/start` sends the level as `sandbox` with `approvalPolicy` `never`,
+keeps web search, MCP, apps and subagents off, and the reply must echo exactly
+that sandbox (`externalSandbox` or a missing value fails open before any prompt
+byte). Tool items are accounted in the agent ledger and mapped to `.Display`,
+so `machine.odin`, `driver.qnt`, `Codex.lean` and the replay are unchanged; the
+"fail closed on tool activity" row applies to `.Locked` only. Approval requests
+are still answered with a denial, and counted at a tool level.

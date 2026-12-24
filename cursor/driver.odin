@@ -117,6 +117,10 @@ run_stream :: proc(t: ^Turn) -> agent.Agent_Error {
 		if e := check_live(s); e.kind != .None {
 			return e
 		}
+		// At a tool level a tool child may hold stdout open after the leader
+		// exited, hiding EOF. Everything the leader wrote was in the pipe before
+		// this observation, so an empty pipe afterwards is the end of its output.
+		gone := t.h.config.access != .Locked && process.inspect_exit(child).state != .Running
 		n, status, rerr := process.read_some(child, t.chunk)
 		#partial switch status {
 		case .Progress:
@@ -124,6 +128,10 @@ run_stream :: proc(t: ^Turn) -> agent.Agent_Error {
 				return e
 			}
 		case .Would_Block, .Interrupted:
+			if status == .Would_Block && gone {
+				t.eof = true
+				continue
+			}
 			wait := min(process.remaining_ms(s.deadline, process.now_ms()), u64(READY_SLICE_MS))
 			ready := process.wait_ready(child, false, true, wait)
 			if ready.failed {
@@ -205,7 +213,7 @@ compose :: proc(t: ^Turn, input: agent.Turn_Input, r: ^Request) -> agent.Agent_E
 		return invalid("invalid resolved cursor model")
 	}
 	resume := c.vendor_session_id
-	build_request(r, h.options.executable, resume, model, "")
+	build_request(r, h.options.executable, resume, model, "", c.access)
 	if !request_fits(r^, prompt_length(c.system_prompt, input.prompt), h.options.home, h.options.tmp_dir) {
 		return invalid("cursor request too large")
 	}
@@ -226,7 +234,20 @@ compose :: proc(t: ^Turn, input: agent.Turn_Input, r: ^Request) -> agent.Agent_E
 	return {}
 }
 
+// Every error of the attempt, cleanup errors included, is judged against the
+// tools it started.
 prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink: agent.Event_Sink, cancel: agent.Cancel, scratch: mem.Allocator) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
+	ran: agent.Tool_Ledger // counts only, owns nothing
+	result, err = prompt_once(handle, input, attempt, sink, cancel, scratch, &ran.counts)
+	if err.kind != .None {
+		return {}, agent.tool_ledger_error(&ran, err)
+	}
+	result.tools = ran.counts
+	return result, {}
+}
+
+@(private = "file")
+prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink: agent.Event_Sink, cancel: agent.Cancel, scratch: mem.Allocator, counts: ^agent.Tool_Counts) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
 	h := (^Handle)(handle)
 	if h == nil || h.closed || h.prompted {
 		return {}, {kind = .Internal, message = "invalid cursor prompt state"}
@@ -241,12 +262,17 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	s := &t.s
 	stream_init(s, scratch)
 	defer stream_destroy(s)
+	defer counts^ = s.tools.counts
 	wire.wipe_arena_init(&t.work, scratch)
 	t.work_a = wire.wipe_arena_allocator(&t.work)
 	defer wire.wipe_arena_destroy(&t.work)
 	s.sink = sink
 	s.cancel = cancel
 	s.resume = h.config.vendor_session_id
+	s.access = h.config.access
+	if s.access != .Locked {
+		s.line_limit, s.stdout_limit, s.record_limit = TOOL_FRAME_LIMIT, TOOL_STDOUT_LIMIT, TOOL_RECORD_LIMIT
+	}
 	elapsed := process.now_ms() - h.start
 	s.deadline = process.now_ms() + process.remaining_ms(h.options.timeout_ms, elapsed)
 	_ = machine_admit(&s.m)
@@ -271,7 +297,7 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	}
 	chunk_err, line_err: mem.Allocator_Error
 	t.chunk, chunk_err = make([]u8, CHUNK_BYTES, t.work_a)
-	s.line, line_err = make([]u8, FRAME_LIMIT, t.work_a)
+	s.line, line_err = make([]u8, int(s.line_limit) if s.line_limit != 0 else FRAME_LIMIT, t.work_a)
 	if chunk_err != nil || line_err != nil {
 		_ = machine_reject(&s.m, .Memory)
 		return {}, {kind = .OutOfMemory}

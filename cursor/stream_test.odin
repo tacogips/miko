@@ -1,6 +1,7 @@
 package cursor
 
 import "core:mem"
+import "core:strings"
 import "core:testing"
 import "../agent"
 import "../wire"
@@ -419,4 +420,50 @@ failing_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: in
 		}
 	}
 	return f.backing.procedure(f.backing.data, mode, size, alignment, old, old_size, loc)
+}
+
+@(test)
+test_tool_level_accounts_tool_records :: proc(t: ^testing.T) {
+	seen: Seen
+	s: Stream
+	test_stream_init(&s, &seen)
+	defer test_stream_free(&s)
+	defer seen_free(&seen)
+	s.access = .DangerFullAccess
+	lines := [?]string {
+		`{"type":"tool_call","subtype":"started","call_id":"A","tool_call":{"shellToolCall":{"args":{"command":"secret"}}}}`,
+		`{"type":"tool_call","subtype":"started","call_id":"A","tool_call":{"shellToolCall":{}}}`,
+		`{"type":"tool_call","subtype":"started","call_id":"B","tool_call":{"readToolCall":{}}}`,
+		`{"type":"tool_call","subtype":"completed","call_id":"A","tool_call":{"shellToolCall":{"result":{"success":{}}}}}`,
+		`{"type":"tool_call","subtype":"completed","call_id":"B","tool_call":{"readToolCall":{"result":{"rejected":{}}}}}`,
+		`{"type":"tool_call","subtype":"completed","call_id":"C","tool_call":{"newToolCall":{"result":{"success":{}}}}}`,
+	}
+	for line in lines {
+		testing.expect_value(t, stream_record(&s, line).kind, agent.Error_Kind.None)
+	}
+	testing.expect_value(t, s.tools.counts, agent.Tool_Counts{started = 3, finished = 2, failed = 1, denied = 1})
+	for bad in ([?]string {
+		`{"type":"tool_call","subtype":"started","tool_call":{"readToolCall":{}}}`,
+		`{"type":"tool_call","subtype":"updated","call_id":"D","tool_call":{"readToolCall":{}}}`,
+		`{"type":"tool_call","subtype":"started","call_id":"D","tool_call":{}}`,
+		`{"type":"tool_call","subtype":"started","call_id":"D","tool_call":{"readToolCall":{},"lsToolCall":{}}}`,
+		`{"type":"tool_call","subtype":"started","call_id":"","tool_call":{"readToolCall":{}}}`,
+	}) {
+		testing.expect_value(t, stream_record(&s, bad).kind, agent.Error_Kind.Protocol)
+	}
+}
+
+@(test)
+test_access_argv_is_exact :: proc(t: ^testing.T) {
+	levels := [?]agent.Access_Level{.Locked, .ReadOnly, .DangerFullAccess}
+	wants := [?]string {
+		"e|--print|--output-format|stream-json|--resume|r|--model|m|--|p",
+		"e|--print|--output-format|stream-json|--mode|ask|--sandbox|enabled|--trust|--resume|r|--model|m|--|p",
+		"e|--print|--output-format|stream-json|--force|--sandbox|disabled|--trust|--resume|r|--model|m|--|p",
+	}
+	for level, i in levels {
+		r: Request
+		build_request(&r, "e", "r", "m", "p", level)
+		testing.expect_value(t, strings.join(r.words[:r.count], "|", context.temp_allocator), wants[i])
+	}
 }

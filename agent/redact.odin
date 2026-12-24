@@ -460,7 +460,8 @@ sanitize_error :: proc(s: ^Secrets, e: Agent_Error, a: mem.Allocator) -> Agent_E
 	out := e
 	msg, ok := scrub_string(s, e.message, a)
 	if !ok {
-		return Agent_Error{kind = .OutOfMemory}
+		// A lost message must not turn an unknown outcome into a known one.
+		return Agent_Error{kind = .OutOfMemory, unknown_outcome = e.unknown_outcome}
 	}
 	out.message = msg
 	return out
@@ -490,6 +491,9 @@ describe_config :: proc(config: Session_Config, a: mem.Allocator) -> (text: stri
 	ok = ok && put(&b, "] tools=") && buf_append_uint(&b, u64(config.tool_policy))
 	ok = ok && put(&b, " permissions=") && buf_append_uint(&b, u64(config.permissions))
 	ok = ok && put(&b, " web_search=") && put(&b, "true" if config.web_search else "false")
+	if config.access != .Locked {
+		ok = ok && put(&b, " access=") && put(&b, access_level_id(config.access))
+	}
 	ok = ok && put(&b, " retry=") && buf_append_uint(&b, u64(config.retry.max_attempts))
 	ok = ok && put(&b, "}")
 	if !ok {

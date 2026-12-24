@@ -39,6 +39,9 @@ validate_config :: proc(o: ^Options, config: agent.Session_Config) -> agent.Agen
 	if config.vendor != o.vendor {
 		return invalid("configured vendor differs from the driver vendor")
 	}
+	if config.access != .Locked {
+		return unsupported("an HTTP driver has no tools to grant")
+	}
 	if !grant_valid(o.grant, o.vendor, .Turn) {
 		return invalid("endpoint grant is not valid for this vendor")
 	}

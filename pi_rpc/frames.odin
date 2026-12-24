@@ -45,6 +45,13 @@ Summary :: struct {
 	code:   Provider_Code,
 }
 
+// Which part of a tool's life a .Tool frame reports.
+Tool_Event :: enum u8 {
+	Ignored, // argument streaming and progress
+	Start,
+	End,
+}
+
 Frame :: struct {
 	kind:                       Frame_Kind,
 	id, command, text:          string, // response ID and command, delta text, dialog ID
@@ -56,6 +63,10 @@ Frame :: struct {
 	summary:                    Summary,
 	usage:                      agent.Usage,
 	has_assistant:              bool,
+	// Only a tool level reads these.
+	tool_event:                 Tool_Event,
+	tool_id, tool_name:         string,
+	tool_valid, tool_failed:    bool, // the required fields are present; isError
 }
 
 Parse_Status :: enum u8 {
@@ -337,8 +348,23 @@ classify :: proc(src: string, a: mem.Allocator) -> (f: Frame, st: Parse_Status) 
 		f.ok = flag.boolean
 	case "error":
 		f.kind = .Failure
-	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
+	case "tool_execution_update":
 		f.kind = .Tool
+	case "tool_execution_start", "tool_execution_end":
+		f.kind = .Tool
+		f.tool_event = .Start if kind == "tool_execution_start" else .End
+		id, has_id, ok_id := wire.json_string(root, "toolCallId")
+		name, has_name, ok_name := wire.json_string(root, "toolName")
+		f.tool_id, f.tool_name = id, name
+		f.tool_valid = has_id && ok_id && has_name && ok_name
+		if f.tool_event == .End {
+			flag, has_flag := wire.json_get(root, "isError")
+			if !has_flag || flag.kind != .Bool {
+				f.tool_valid = false
+			} else {
+				f.tool_failed = flag.boolean
+			}
+		}
 	case "extension_ui_request":
 		id, has_id, ok_id := wire.json_string(root, "id")
 		method, has_method, ok_method := wire.json_string(root, "method")

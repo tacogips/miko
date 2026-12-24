@@ -28,6 +28,13 @@ Record :: struct {
 	session:     string, // valid session_id, or "" when absent
 	is_blank:    bool, // Result: no nonblank text
 	usage:       agent.Usage,
+	// Tool records. Only a tool level reads these; a locked turn ignores them.
+	tool_valid:  bool, // call_id, subtype and one *ToolCall object are present
+	tool_done:   bool, // completed rather than started
+	tool_ok:     bool, // result.success is present
+	tool_denied: bool, // result.rejected is present
+	tool_id:     string, // a view into the parse arena
+	tool_kind:   agent.Tool_Kind,
 }
 
 Parse_Status :: enum u8 {
@@ -91,6 +98,58 @@ parse_usage :: proc(obj: wire.Json) -> (u: agent.Usage, ok: bool) {
 		u.cost_usd = value
 	}
 	return u, true
+}
+
+tool_call_kind :: proc(key: string) -> agent.Tool_Kind {
+	switch key {
+	case "readToolCall", "lsToolCall":
+		return .Read
+	case "grepToolCall", "globToolCall":
+		return .Search
+	case "editToolCall", "writeToolCall", "deleteToolCall":
+		return .Edit
+	case "shellToolCall":
+		return .Execute
+	}
+	return .Other
+}
+
+// Reads what a tool level needs and rejects nothing itself.
+tool_fields :: proc(rec: ^Record, obj: wire.Json, subtype: string) {
+	if subtype != "started" && subtype != "completed" {
+		return
+	}
+	rec.tool_done = subtype == "completed"
+	id, has_id, id_ok := wire.json_string(obj, "call_id")
+	if !id_ok || !has_id {
+		return
+	}
+	call, found := wire.json_get(obj, "tool_call")
+	if !found || call.kind != .Object {
+		return
+	}
+	matches := 0
+	body: wire.Json
+	for key, i in call.keys {
+		if has_suffix(key, "ToolCall") {
+			matches += 1
+			body = call.items[i]
+			rec.tool_kind = tool_call_kind(key)
+		}
+	}
+	if matches != 1 || body.kind != .Object {
+		return
+	}
+	if result, has := wire.json_get(body, "result"); has && result.kind == .Object {
+		if ok, present := wire.json_get(result, "success"); present && ok.kind != .Null {
+			rec.tool_ok = true
+		}
+		if no, present := wire.json_get(result, "rejected"); present && no.kind != .Null {
+			rec.tool_denied = true
+		}
+	}
+	rec.tool_id = id
+	rec.tool_valid = true
 }
 
 classify :: proc(line: string, a: mem.Allocator) -> (rec: Record, status: Parse_Status) {
@@ -205,6 +264,7 @@ classify :: proc(line: string, a: mem.Allocator) -> (rec: Record, status: Parse_
 			}
 		}
 		rec.kind = .Tool
+		tool_fields(&rec, obj, subtype)
 		return rec, .None
 	case "system", "user", "assistant", "thinking":
 		rec.kind = .Inert

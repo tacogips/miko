@@ -41,14 +41,47 @@ working directory. The process tests use the Claude Code driver with synthetic
 stream frames and a deadline. They never launch an installed provider.
 A live provider session has not yet been validated.
 
+## Access levels
+
+`Session_Config.access` states what the agent may do. Miko never picks a level.
+The zero value `.Locked` is the earlier no-tools behaviour.
+
+| Driver | Locked (zero) | ReadOnly | WorkspaceWrite | DangerFullAccess |
+|---|---|---|---|---|
+| claude | unchanged | `plan` | `acceptEdits` | `bypassPermissions` |
+| codex | unchanged | `read-only` | `workspace-write` | `danger-full-access` |
+| cursor | unchanged | `--mode ask --sandbox enabled --trust` | refused | `--force --sandbox disabled --trust` |
+| acp (all profiles) | unchanged | refused | refused | permission requests allowed once |
+| pi_rpc | `--no-tools` | `--tools find,grep,ls,read` | refused | all seven built-in tools |
+| httpturn | unchanged | refused | refused | refused |
+
+"Refused" is `.UnsupportedCapability` before any process, socket or private
+directory exists.
+
+**Warning:** `.DangerFullAccess` runs the agent's tools **unsandboxed, as the
+calling user**, with that user's files and credentials in reach. Use it only for
+work you would run yourself.
+
+* For Codex leave `trusted_profile` false at a tool level. For Pi grant the
+  tools in `Options.allowed_tools`.
+* Tool activity arrives as `.Warning` events with fixed text, counts in
+  `result.tools`. A turn that failed after a tool started is reported as
+  unknown-outcome and is not retryable.
+* Web search, MCP, slash commands, Codex subagents and interactive permission
+  prompts stay off at every level. Codex and Cursor children get no `PATH`.
+* The Claude permission-mode echo, the Cursor switches and ACP permission
+  behaviour are verified only against offline fixtures. A tool that leaves the
+  process group (`setsid`) escapes the group kill.
+
 ## ACP driver
 
 The ACP driver supports the Cursor, Kiro, OpenCode and Muse ACP profiles, and
 conditionally Antigravity (see below), through
 `agent.run_turn`. It implements newline-delimited JSON-RPC, session creation or
-authorized loading, prompt updates, and ACP v1 and v2 completion. Permission
-requests are denied; peer operations are not executed. Images, schemas and
-interactive permissions are unsupported. Model selection requires the configured
+authorized loading, prompt updates, and ACP v1 and v2 completion. At `.Locked`
+permission requests are denied; at `.DangerFullAccess` a request of the bound
+session is allowed once. `.ReadOnly` and `.WorkspaceWrite` are refused. Images,
+schemas and interactive permissions are unsupported. Model selection requires the configured
 grant where applicable. The caller owns the driver options and their referenced
 storage until close.
 
@@ -75,8 +108,9 @@ itself, and nothing is claimed beyond the offline fixtures:
   `effort` or `effort_override` is rejected with `UnsupportedCapability`
   (`ACP does not implement reasoning effort`); it is never faked, mapped or
   forwarded.
-* Permissions must be `.None` with `.NoTools`; permission requests are denied
-  noninteractively and reported, and no tool is executed.
+* Permissions must be `.None` with `.NoTools`. At `.Locked` permission requests
+  are denied noninteractively and reported, and no tool is executed; at
+  `.DangerFullAccess` they are allowed once, as for the other ACP profiles.
 
 Model discovery through `agy` is not guaranteed by this repository's contracts
 or documentation. Whether an installed `agy` offers `session/set_model` is

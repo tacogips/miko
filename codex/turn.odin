@@ -291,7 +291,7 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	}
 	if !enqueue_frame(h, start, .Sent_Turn, true) {
 		step(h, .Decide)
-		return agent.Turn_Result{}, outcome_error(h)
+		return agent.Turn_Result{}, agent.tool_ledger_error(&h.tools, outcome_error(h))
 	}
 
 	pump(h, process.now_ms() + h.limits.turn_ms, false)
@@ -305,8 +305,9 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	}
 	step(h, .Decide)
 	if h.core.verdict != .Success {
-		return agent.Turn_Result{}, outcome_error(h)
+		return agent.Turn_Result{}, agent.tool_ledger_error(&h.tools, outcome_error(h))
 	}
+	result.tools = h.tools.counts
 	result.stop_reason = "end_turn"
 	if h.have_usage {
 		result.usage = h.last_usage

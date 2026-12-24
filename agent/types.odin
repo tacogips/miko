@@ -46,6 +46,14 @@ Permission_Mode :: enum u8 {
 	None,
 	Ask,
 }
+// What the caller allows the agent to do. The zero value is the locked mode with no
+// tools. A driver that cannot express a level refuses it before launch.
+Access_Level :: enum u8 {
+	Locked,
+	ReadOnly,
+	WorkspaceWrite,
+	DangerFullAccess,
+}
 Env_Entry :: struct {
 	name, value: string,
 }
@@ -67,6 +75,7 @@ Session_Config :: struct {
 	vendor_session_id:                                                   string,
 	session_reuse:                                                       bool,
 	retry:                                                               Retry_Policy,
+	access:                                                              Access_Level,
 }
 
 Image_Input :: struct {
@@ -99,6 +108,7 @@ Turn_Result :: struct {
 	result_text, vendor_session_id, stop_reason: string,
 	usage:                                      Usage,
 	allow_empty_text:                           bool,
+	tools:                                      Tool_Counts,
 }
 
 Error_Kind :: enum u8 {

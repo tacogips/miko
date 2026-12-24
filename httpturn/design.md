@@ -195,3 +195,8 @@ data. Own successful copies on the supplied allocator and unwind on failure.
 git diff --check HEAD
 mise run --jobs 1 test:httpturn ::: verify:packages ::: test:neutral ::: test:consumer
 ```
+
+## Access levels
+
+This driver executes no tool, so any `Session_Config.access` above `.Locked`
+is `.UnsupportedCapability` before the transport is called.

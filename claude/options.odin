@@ -1,8 +1,9 @@
 package claude
 
 // Claude Code CLI driver for the Miko agent core. See claude/design.md for the
-// contract. One fresh text turn per child process; no tools, no interactive
-// permissions, no credential access, no shell.
+// contract. One fresh text turn per child process; tools only at the access
+// level the caller states, no interactive permissions, no credential access,
+// no shell.
 
 import "core:c"
 import "core:mem"
@@ -51,6 +52,7 @@ Handle :: struct {
 	model:         string,
 	effort:        agent.Effort, // Unset or Medium only; fixed at open
 	system_prompt: string,
+	access:        agent.Access_Level, // fixed at open
 	closed, busy:  bool,
 	cleanup_fault: bool, // a reap budget expired (reported as CloseTimeout)
 	reap_fault:    bool, // a leader was released without a consumed status
@@ -157,8 +159,8 @@ CLAUDE_NAME :: "claude"
 // with the longest permitted model and env_bytes of environment storage must
 // fit the shared budget for every component, validated before the first hit.
 // Only regular, executable files match, so a directory named claude is skipped.
-resolve_claude :: proc(path: string, a: mem.Allocator, env_bytes := 0, model_len := MODEL_MAX_BYTES, medium := false) -> (exe: cstring, err: agent.Agent_Error) {
-	overhead := argv_storage_bytes(0, model_len, medium) + env_bytes
+resolve_claude :: proc(path: string, a: mem.Allocator, env_bytes := 0, model_len := MODEL_MAX_BYTES, medium := false, access: agent.Access_Level = .Locked) -> (exe: cstring, err: agent.Agent_Error) {
+	overhead := argv_storage_bytes(0, model_len, medium, access) + env_bytes
 	found, fault := process.find_executable(path, CLAUDE_NAME, overhead, process.ARG_ENV_BYTES_LIMIT, a)
 	switch fault {
 	case .None:
@@ -195,6 +197,9 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	   config.api_key_env != "" || config.vendor_session_id != "" || config.session_reuse ||
 	   config.web_search || config.tool_policy != .NoTools || config.permissions != .None {
 		return nil, make_error(.UnsupportedCapability, 0, "unsupported session option")
+	}
+	if config.access > .DangerFullAccess {
+		return nil, make_error(.InvalidParams, 0, "unknown access level")
 	}
 	// Explicit whitelist: Unset and Medium. .None, every other level and any
 	// invalid enum byte are rejected before anything is allocated.
@@ -254,7 +259,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	}
 	count := plan.count
 	env_total := plan.bytes
-	if argv_entries(true, medium) + count >process.ARG_ENV_ENTRY_LIMIT {
+	if argv_entries(true, medium, config.access) + count >process.ARG_ENV_ENTRY_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "too many arguments")
 	}
 	if env_total > process.ARG_ENV_BYTES_LIMIT {
@@ -268,7 +273,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		if !found {
 			return nil, make_error(.EnvNotProvided, 0, "PATH required to resolve claude")
 		}
-		resolved, rerr := resolve_claude(path, scratch, env_total, model_budget, medium)
+		resolved, rerr := resolve_claude(path, scratch, env_total, model_budget, medium, config.access)
 		if rerr.kind != .None {
 			return nil, rerr
 		}
@@ -277,7 +282,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		if config.executable[0] != '/' || !process.valid_text(config.executable) {
 			return nil, make_error(.InvalidParams, 0, "executable must be absolute or claude")
 		}
-		if argv_storage_bytes(len(config.executable), model_budget, medium) + env_total > process.ARG_ENV_BYTES_LIMIT {
+		if argv_storage_bytes(len(config.executable), model_budget, medium, config.access) + env_total > process.ARG_ENV_BYTES_LIMIT {
 			return nil, make_error(.InvalidParams, 0, "executable exceeds the size limit")
 		}
 		cs, ok := process.to_cstr(config.executable, scratch)
@@ -323,6 +328,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	h.model = model
 	h.effort = config.effort
 	h.system_prompt = sys
+	h.access = config.access
 	return rawptr(h), agent.Agent_Error{}
 }
 

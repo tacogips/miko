@@ -28,6 +28,7 @@ P_OUTPUT_AFTER_EXIT :: 24
 P_REASONED_LIMIT :: 25
 P_ALIAS_CONFLICT :: 27
 P_BLANK_LINE :: 28
+P_TOOL_LIMIT :: 29
 
 BANNER_MAX :: 4096
 EARLY_BYTES_MAX :: 8 * 1024 * 1024
@@ -154,7 +155,7 @@ advance :: proc(h: ^Handle) {
 				return
 			}
 			start = h.outbox.n
-			if !build_thread_start(&h.outbox, h.cwd_s, h.model) {
+			if !build_thread_start(&h.outbox, h.cwd_s, h.model, h.access) {
 				fault(h, .Memory, 0)
 				return
 			}
@@ -363,6 +364,37 @@ decode_envelope :: proc(v: wire.Json) -> (e: Env, ok: bool) {
 
 // --- reply checks -----------------------------------------------------------------------------
 
+// sandbox_echo_ok judges the sandbox the server says it applied. .Locked keeps
+// the present rule: checked only when present. A tool level requires it, and
+// only the level that was asked for is accepted.
+sandbox_echo_ok :: proc(access: agent.Access_Level, result: wire.Json) -> bool {
+	sb, found := wire.json_get(result, "sandbox")
+	if !found || sb.kind == .Null {
+		return access == .Locked
+	}
+	value: string
+	if sb.kind == .String {
+		value = sb.text
+	} else if sb.kind == .Object {
+		ty, tp, tok := nonblank_string(sb, "type")
+		if !tok || !tp {
+			return false
+		}
+		value = ty
+	} else {
+		return false
+	}
+	switch access {
+	case .Locked, .ReadOnly:
+		return value == "read-only" || value == "readOnly"
+	case .WorkspaceWrite:
+		return value == "workspace-write" || value == "workspaceWrite"
+	case .DangerFullAccess:
+		return value == "danger-full-access" || value == "dangerFullAccess"
+	}
+	return false
+}
+
 // check_result validates the result of the pending request and returns the
 // identity it carries (thread for 2, turn for 3).
 check_result :: proc(h: ^Handle, id: u8, result: wire.Json) -> (identity: string, valid: bool) {
@@ -401,17 +433,8 @@ check_result :: proc(h: ^Handle, id: u8, result: wire.Json) -> (identity: string
 		if pol, present, ok := nonblank_string(result, "approvalPolicy"); !ok || (present && pol != "never") {
 			return "", false
 		}
-		if sb, found := wire.json_get(result, "sandbox"); found && sb.kind != .Null {
-			okay := false
-			if sb.kind == .String {
-				okay = sb.text == "read-only" || sb.text == "readOnly"
-			} else if sb.kind == .Object {
-				ty, tp, tok := nonblank_string(sb, "type")
-				okay = tok && tp && (ty == "readOnly" || ty == "read-only")
-			}
-			if !okay {
-				return "", false
-			}
+		if !sandbox_echo_ok(h.access, result) {
+			return "", false
 		}
 		if wd, present, ok := nonblank_string(result, "cwd"); !ok || (present && wd != h.cwd_s) {
 			return "", false
@@ -481,6 +504,11 @@ Mapped :: struct {
 	usage:     agent.Usage,
 	item_id:   string,
 	mark_item: bool,
+	// A tool item at a tool level: the operation the ledger is asked for
+	// (.None when this notice is not one).
+	tool_id:     string, // borrowed from the frame arena
+	tool_kind:   agent.Tool_Kind,
+	tool_change: agent.Tool_Change,
 }
 
 is_tool_item :: proc(t: string) -> bool {
@@ -490,6 +518,18 @@ is_tool_item :: proc(t: string) -> bool {
 		return true
 	}
 	return false
+}
+
+tool_item_kind :: proc(t: string) -> agent.Tool_Kind {
+	switch t {
+	case "commandExecution":
+		return .Execute
+	case "fileChange":
+		return .Edit
+	case "webSearch":
+		return .Search
+	}
+	return .Other
 }
 
 reasoned_has :: proc(h: ^Handle, id: string) -> bool {
@@ -567,7 +607,24 @@ map_note :: proc(h: ^Handle, method: string, params: wire.Json) -> (m: Mapped, o
 			return {}, false
 		}
 		if is_tool_item(ty) {
-			m.note = .Tool
+			if h.access == .Locked {
+				m.note = .Tool
+				return m, true
+			}
+			id, _, iok := wire.json_string(item, "id")
+			if !iok {
+				return {}, false
+			}
+			change := agent.Tool_Change.Started
+			if method == "item/completed" {
+				status, present, sok := wire.json_string(item, "status")
+				if !sok {
+					return {}, false
+				}
+				change = .Finished if !present || status == "completed" else .Failed
+			}
+			m.note, m.ev = .Display, .Warning
+			m.tool_id, m.tool_kind, m.tool_change = id, tool_item_kind(ty), change
 			return m, true
 		}
 		if method != "item/completed" {
@@ -618,7 +675,9 @@ map_note :: proc(h: ^Handle, method: string, params: wire.Json) -> (m: Mapped, o
 		}
 	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/mcpToolCall/progress",
 	     "item/commandExecution/terminalInteraction":
-		m.note = .Tool
+		if h.access == .Locked {
+			m.note = .Tool
+		}
 	case "thread/tokenUsage/updated":
 		tu, found := wire.json_get(params, "tokenUsage")
 		if !found || tu.kind != .Object {
@@ -717,7 +776,36 @@ emit_event :: proc(h: ^Handle, ev: agent.Event) {
 	_ = poll_cancel(h)
 }
 
+// tool_accept turns a ledger status into the fault it stands for.
+tool_accept :: proc(h: ^Handle, status: agent.Tool_Status) -> bool {
+	switch status {
+	case .Ok:
+		return true
+	case .Bad_Id:
+		fault(h, .Protocol, P_BAD_FIELD)
+	case .Limit:
+		fault(h, .Protocol, P_TOOL_LIMIT)
+	case .Memory:
+		fault(h, .Memory, 0)
+	}
+	return false
+}
+
 deliver :: proc(h: ^Handle, m: Mapped) {
+	if m.tool_change != .None {
+		kind := m.tool_kind
+		change: agent.Tool_Change
+		status: agent.Tool_Status
+		if m.tool_change == .Started {
+			change, status = agent.tool_ledger_start(&h.tools, m.tool_id, kind)
+		} else {
+			kind, change, status = agent.tool_ledger_end(&h.tools, m.tool_id, kind, m.tool_change == .Finished)
+		}
+		if tool_accept(h, status) && change != .None {
+			emit_event(h, agent.Event{kind = .Warning, text = agent.tool_text(kind, change)})
+		}
+		return
+	}
 	if m.mark_item && m.item_id != "" && !reasoned_has(h, m.item_id) {
 		// The distinct-id list is bounded (and so is its linear lookup): a
 		// stream of unique ids fails closed instead of growing without limit.
@@ -802,6 +890,9 @@ handle_request :: proc(h: ^Handle, e: Env) {
 		}
 	}
 	if .Emit_Denied in eff {
+		if h.access != .Locked && !tool_accept(h, agent.tool_ledger_deny(&h.tools)) {
+			return
+		}
 		emit_event(h, agent.Event{kind = .PermissionDenied, text = DENIED_TEXT})
 	}
 }

@@ -35,8 +35,43 @@ validate_read_ahead :: proc(s: ^Stream, deadline: u64, cancel: agent.Cancel, a: 
  return {}
 }
 
+tool_kind_of :: proc(name: string) -> agent.Tool_Kind {
+ switch name {
+ case "read": return .Read
+ case "search", "fetch": return .Search
+ case "edit", "delete", "move": return .Edit
+ case "execute": return .Execute
+ }
+ return .Other
+}
+
+// Accounts one tool_call or tool_call_update with exactly one ledger call: a
+// terminal status is an end, anything else a start.
+tool_update :: proc(ledger: ^agent.Tool_Ledger, update: wire.Json, sink: agent.Event_Sink) -> agent.Agent_Error {
+ id, has_id, id_ok := wire.json_string(update, "toolCallId")
+ status, _, status_ok := wire.json_string(update, "status")
+ name, _, name_ok := wire.json_string(update, "kind")
+ if !has_id || !id_ok || !status_ok || !name_ok { return {kind = .Protocol, message = "invalid ACP tool update"} }
+ kind := tool_kind_of(name)
+ change: agent.Tool_Change
+ verdict: agent.Tool_Status
+ if status == "completed" || status == "failed" {
+  kind, change, verdict = agent.tool_ledger_end(ledger, id, kind, status == "completed")
+ } else {
+  change, verdict = agent.tool_ledger_start(ledger, id, kind)
+ }
+ switch verdict {
+ case .Ok:
+ case .Bad_Id: return {kind = .Protocol, message = "invalid ACP tool ID"}
+ case .Limit: return {kind = .Protocol, message = "too many ACP tool records"}
+ case .Memory: return {kind = .OutOfMemory}
+ }
+ if change != .None && sink.emit != nil && !sink.emit(sink.ctx, {kind = .Warning, text = agent.tool_text(kind, change)}) { return {kind = .Cancelled} }
+ return {}
+}
+
 // Exchange owns one ordered sequence of requests on an already launched stream.
-exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, options: ^Options, blocks: []string, deadline: u64, sink: agent.Event_Sink, cancel: agent.Cancel, a: mem.Allocator) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
+exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, options: ^Options, blocks: []string, deadline: u64, sink: agent.Event_Sink, cancel: agent.Cancel, a: mem.Allocator, ledger: ^agent.Tool_Ledger = nil) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
  version := options.wire_version
  if version == 0 { version = 1 }
  session := config.vendor_session_id
@@ -95,10 +130,16 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
    env, valid := parse_envelope(frame, id, decode_alloc)
    if !valid || (s.frame_early && env.kind == .Reply) { return {}, {kind = .Protocol, message = "invalid or premature ACP envelope", unknown_outcome = unknown_outcome(state^)} }
    if env.kind == .Call {
-    reply, good := peer_reply(env, a)
+    permission := env.method == "session/request_permission" && kind == .Prompt
+    granting := permission && config.access == .DangerFullAccess
+    reply: string
+    granted, good: bool
+    if granting { reply, granted, good = permission_reply(env, session, s.frame_stale, a) } else { reply, good = peer_reply(env, a) }
     if !good { return {}, {kind = .Protocol, message = "invalid ACP call"} }
     if e := stream_write_request(s, state, reply, false, deadline, cancel, false); e.kind != .None { e.unknown_outcome = unknown_outcome(state^); return {}, e }
-    if env.method == "session/request_permission" && kind == .Prompt && sink.emit != nil && !sink.emit(sink.ctx, {kind = .PermissionDenied}) { return {}, {kind = .Cancelled, unknown_outcome = unknown_outcome(state^)} }
+    if granted { continue }
+    if granting && ledger != nil && agent.tool_ledger_deny(ledger) != .Ok { return {}, {kind = .Protocol, message = "too many ACP denials", unknown_outcome = unknown_outcome(state^)} }
+    if permission && sink.emit != nil && !sink.emit(sink.ctx, {kind = .PermissionDenied}) { return {}, {kind = .Cancelled, unknown_outcome = unknown_outcome(state^)} }
     continue
    }
    if env.kind == .Notification {
@@ -141,6 +182,10 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
       if !finish_prompt(state, true) { return {}, {kind = .Protocol, message = "invalid ACP terminal", unknown_outcome = unknown_outcome(state^)} }
       return {result_text = output.text, vendor_session_id = session, stop_reason = output.reason, usage = output.usage, allow_empty_text = true}, {}
      }
+     continue
+    }
+    if (typ == "tool_call" || typ == "tool_call_update") && config.access != .Locked && ledger != nil {
+     if e := tool_update(ledger, update, sink); e.kind != .None { e.unknown_outcome = unknown_outcome(state^); return {}, e }
      continue
     }
     if typ == "usage_update" || typ == "usageUpdate" {

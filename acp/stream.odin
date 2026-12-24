@@ -16,6 +16,8 @@ Stream :: struct {
  frame_early, frame_stale: bool,
  pos, end: int,
  read_bytes, written_bytes, frames: int,
+ // Zero selects STREAM_LIMIT and FRAME_COUNT_LIMIT.
+ read_limit, frame_limit: int,
  write_partial, prompt_complete: bool,
  write_hook: proc(^process.Child, []u8) -> (int, process.Io_Status, c.int),
  drain_hook: proc(^Stream) -> agent.Agent_Error,
@@ -27,6 +29,9 @@ stream_cancelled :: proc(c: agent.Cancel) -> bool {
 
 TIMEOUT_CODE :: i64(-1001)
 timeout_error :: proc() -> agent.Agent_Error { return {kind = .Transport, code = TIMEOUT_CODE, message = "ACP deadline exceeded"} }
+
+stream_read_limit :: proc(s: ^Stream) -> int { return s.read_limit != 0 ? s.read_limit : STREAM_LIMIT }
+stream_frame_limit :: proc(s: ^Stream) -> int { return s.frame_limit != 0 ? s.frame_limit : FRAME_COUNT_LIMIT }
 
 // deadline is an absolute process.now_ms() deadline.
 stream_wait :: proc(s: ^Stream, writing: bool, deadline: u64, cancel: agent.Cancel) -> agent.Agent_Error {
@@ -47,7 +52,7 @@ stream_drain :: proc(s: ^Stream, mark_early := true) -> agent.Agent_Error {
  n, status, err := process.read_some(&s.owner.child, s.input[s.end:])
  if n > 0 {
   s.end += n; s.read_bytes += n; if mark_early { s.early_end = s.end }
-  if s.read_bytes > STREAM_LIMIT { return {kind = .Protocol, message = "ACP input limit exceeded"} }
+  if s.read_bytes > stream_read_limit(s) { return {kind = .Protocol, message = "ACP input limit exceeded"} }
  }
  #partial switch status {
  case .Progress, .Would_Block, .Interrupted:
@@ -98,7 +103,7 @@ stream_read_frame :: proc(s: ^Stream, deadline: u64, cancel: agent.Cancel, a: me
    b := s.input[s.pos]; s.pos += 1
    if b == '\n' {
     s.frames += 1
-    if s.length == 0 || s.frames > FRAME_COUNT_LIMIT { return "", {kind = .Protocol, message = "invalid ACP frame"} }
+    if s.length == 0 || s.frames > stream_frame_limit(s) { return "", {kind = .Protocol, message = "invalid ACP frame"} }
     frame := string(s.frame[:s.length])
     if !utf8.valid_string(frame) { return "", {kind = .Protocol, message = "invalid ACP UTF-8"} }
     return frame, {}
@@ -110,7 +115,7 @@ stream_read_frame :: proc(s: ^Stream, deadline: u64, cancel: agent.Cancel, a: me
   n, status, err := process.read_some(&s.owner.child, s.input[:])
   if n > 0 { s.pos = 0; s.end = n; s.early_end = 0; s.stale_end = 0; s.read_bytes += n }
   if stream_cancelled(cancel) { return "", {kind = .Cancelled} }
-  if s.read_bytes > STREAM_LIMIT { return "", {kind = .Protocol, message = "ACP input limit exceeded"} }
+  if s.read_bytes > stream_read_limit(s) { return "", {kind = .Protocol, message = "ACP input limit exceeded"} }
   #partial switch status {
   case .Progress:
   case .Would_Block, .Interrupted:

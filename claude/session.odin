@@ -97,6 +97,8 @@ run_attempt :: proc(h: ^Handle, req: []u8, argv: [^]cstring, model: string, atte
 	defer wire.wipe_dynamic(&r.frame)
 	defer wire.wipe_dynamic(&r.text)
 	defer wire.wipe_dynamic(&r.snap)
+	agent.tool_ledger_init(&r.tools, scratch)
+	defer agent.tool_ledger_destroy(&r.tools)
 
 	r.deadline_ms = now_of(h) + h.limits.timeout_ms
 
@@ -132,7 +134,10 @@ run_attempt :: proc(h: ^Handle, req: []u8, argv: [^]cstring, model: string, atte
 	pump(r)
 	cleanup_child(r)
 	result, err = decide(r)
-	if err.kind != .None {
+	err = agent.tool_ledger_error(&r.tools, err)
+	if err.kind == .None {
+		result.tools = r.tools.counts
+	} else {
 		// A failed turn returns nothing, so the retained answer text is wiped.
 		wire.wipe_string(r.result_text)
 	}

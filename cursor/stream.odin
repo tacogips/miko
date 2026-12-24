@@ -12,6 +12,7 @@ import "../process"
 import "../wire"
 
 WARNING_TOOL :: "cursor CLI reported tool activity"
+DENIED_TEXT :: "cursor tool request rejected"
 
 Stream :: struct {
 	m:           Machine,
@@ -30,6 +31,12 @@ Stream :: struct {
 	staged_id:   string,
 	usage:       agent.Usage,
 	resume:      string, // the caller's ID, never modified
+	access:      agent.Access_Level,
+	tools:       agent.Tool_Ledger, // empty at .Locked
+	// Zero selects the locked constants.
+	line_limit:   u64,
+	stdout_limit: u64,
+	record_limit: int,
 }
 
 stream_init :: proc(s: ^Stream, backing: mem.Allocator) {
@@ -37,9 +44,11 @@ stream_init :: proc(s: ^Stream, backing: mem.Allocator) {
 	s.tmp_alloc = wire.wipe_arena_allocator(&s.tmp)
 	wire.wipe_arena_init(&s.keep, backing)
 	s.keep_alloc = wire.wipe_arena_allocator(&s.keep)
+	agent.tool_ledger_init(&s.tools, backing)
 }
 
 stream_destroy :: proc(s: ^Stream) {
+	agent.tool_ledger_destroy(&s.tools)
 	wire.wipe_arena_destroy(&s.tmp)
 	wire.wipe_arena_destroy(&s.keep)
 	s.staged_text = ""
@@ -91,6 +100,50 @@ copy_keep :: proc(s: ^Stream, text: string) -> (string, bool) {
 	return string(buf), true
 }
 
+// Accounts one tool record of a tool level.
+stream_tool :: proc(s: ^Stream, rec: Record) -> agent.Agent_Error {
+	if !rec.tool_valid {
+		return proto("invalid cursor tool record")
+	}
+	kind := rec.tool_kind
+	change: agent.Tool_Change
+	status: agent.Tool_Status
+	if rec.tool_done {
+		kind, change, status = agent.tool_ledger_end(&s.tools, rec.tool_id, kind, rec.tool_ok)
+	} else {
+		change, status = agent.tool_ledger_start(&s.tools, rec.tool_id, kind)
+	}
+	if e := tool_status_error(status); e.kind != .None {
+		return e
+	}
+	if change == .None {
+		return check_live(s)
+	}
+	if e := emit(s, {kind = .Warning, text = agent.tool_text(kind, change)}); e.kind != .None {
+		return e
+	}
+	if rec.tool_done && !rec.tool_ok && rec.tool_denied {
+		if e := tool_status_error(agent.tool_ledger_deny(&s.tools)); e.kind != .None {
+			return e
+		}
+		return emit(s, {kind = .PermissionDenied, text = DENIED_TEXT})
+	}
+	return {}
+}
+
+tool_status_error :: proc(status: agent.Tool_Status) -> agent.Agent_Error {
+	switch status {
+	case .Ok:
+	case .Bad_Id:
+		return proto("invalid cursor tool ID")
+	case .Limit:
+		return proto("too many cursor tool records")
+	case .Memory:
+		return {kind = .OutOfMemory}
+	}
+	return {}
+}
+
 // Validates one whole record, then applies it. The first error is returned and
 // the caller fails the machine.
 stream_record :: proc(s: ^Stream, line: string) -> agent.Agent_Error {
@@ -134,6 +187,12 @@ stream_record :: proc(s: ^Stream, line: string) -> agent.Agent_Error {
 		if !machine_progress(&s.m) {
 			return proto("cursor output after the terminal result")
 		}
+		if rec.kind == .Tool && s.access != .Locked {
+			if e := stream_tool(s, rec); e.kind != .None {
+				return e
+			}
+			break
+		}
 		event: agent.Event
 		switch rec.kind {
 		case .Delta:
@@ -176,7 +235,7 @@ stream_line :: proc(s: ^Stream, length: int) -> agent.Agent_Error {
 		return {}
 	}
 	s.records += 1
-	if s.records > RECORD_LIMIT {
+	if s.records > (s.record_limit if s.record_limit != 0 else RECORD_LIMIT) {
 		return proto("too many cursor records")
 	}
 	return stream_record(s, string(s.line[:n]))
@@ -186,7 +245,9 @@ stream_feed :: proc(s: ^Stream, data: []u8) -> agent.Agent_Error {
 	rest := data
 	for len(rest) > 0 {
 		seg, has_lf := wire.next_segment(rest)
-		if !wire.take_bytes(&s.counters, u64(len(seg)), has_lf, FRAME_LIMIT, STDOUT_LIMIT) {
+		line_limit := s.line_limit if s.line_limit != 0 else u64(FRAME_LIMIT)
+		stdout_limit := s.stdout_limit if s.stdout_limit != 0 else u64(STDOUT_LIMIT)
+		if !wire.take_bytes(&s.counters, u64(len(seg)), has_lf, line_limit, stdout_limit) {
 			return proto("cursor output limit exceeded")
 		}
 		copy(s.line[s.line_len:], seg)

@@ -10,7 +10,7 @@ import "core:unicode/utf8"
 import "../agent"
 import "../process"
 
-// The required executable profile. Tools are disabled, permissions are never
+// The required executable profile at .Locked. Tools are disabled, permissions are never
 // asked, MCP is empty and session persistence is off. Real CLI compatibility
 // is unverified; this vector is what the offline fixture asserts.
 FIXED_ARGS :: [?]string{
@@ -28,6 +28,69 @@ FIXED_ARGS :: [?]string{
 }
 
 MODEL_MAX_BYTES :: 128
+
+// The fixed part of a tool level: the same transport switches, then the
+// permission mode. No --tools pair, so the CLI offers its own tools. The two
+// confined levels load no settings, so ambient allow rules cannot widen them.
+@(private = "file")
+TOOL_HEAD :: [?]string{
+	"-p",
+	"--input-format", "stream-json",
+	"--output-format", "stream-json",
+	"--verbose",
+	"--include-partial-messages",
+}
+@(private = "file")
+TOOL_TAIL :: [?]string{
+	"--disable-slash-commands",
+	"--strict-mcp-config",
+	"--mcp-config", "{\"mcpServers\":{}}",
+	"--no-session-persistence",
+}
+
+ARGS_MAX :: 16
+#assert(len(FIXED_ARGS) <= ARGS_MAX)
+
+// The permission mode a level requests, and that the init record must report.
+// .Locked keeps the mode already in FIXED_ARGS.
+permission_mode :: proc(access: agent.Access_Level) -> string {
+	switch access {
+	case .Locked:
+		return "dontAsk"
+	case .ReadOnly:
+		return "plan"
+	case .WorkspaceWrite:
+		return "acceptEdits"
+	case .DangerFullAccess:
+		return "bypassPermissions"
+	}
+	return "dontAsk"
+}
+
+// fixed_args is the only source of the fixed part of the argument vector.
+fixed_args :: proc(access: agent.Access_Level, out: ^[ARGS_MAX]string) -> int {
+	n := 0
+	add :: proc(out: ^[ARGS_MAX]string, n: ^int, values: ..string) {
+		for value in values {
+			out[n^] = value
+			n^ += 1
+		}
+	}
+	if access == .Locked || access > .DangerFullAccess {
+		locked := FIXED_ARGS
+		add(out, &n, ..locked[:])
+		return n
+	}
+	head := TOOL_HEAD
+	tail := TOOL_TAIL
+	add(out, &n, ..head[:])
+	add(out, &n, "--permission-mode", permission_mode(access))
+	if access != .DangerFullAccess {
+		add(out, &n, "--setting-sources", "")
+	}
+	add(out, &n, ..tail[:])
+	return n
+}
 
 validate_input :: proc(input: agent.Turn_Input) -> agent.Agent_Error {
 	if len(input.images) != 0 || input.output_schema_json != "" || input.effort_override != .Unset {
@@ -211,9 +274,11 @@ Layout :: struct {
 
 // argv_layout sizes the argument vector. model_len 0 omits the --model pair;
 // medium adds exactly the --effort medium pair.
-argv_layout :: proc(exe_len, model_len: int, medium: bool) -> Layout {
-	l := Layout{entries = 1 + len(FIXED_ARGS), bytes = exe_len + 1 + size_of(cstring)}
-	for arg in FIXED_ARGS {
+argv_layout :: proc(exe_len, model_len: int, medium: bool, access: agent.Access_Level = .Locked) -> Layout {
+	fixed: [ARGS_MAX]string
+	count := fixed_args(access, &fixed)
+	l := Layout{entries = 1 + count, bytes = exe_len + 1 + size_of(cstring)}
+	for arg in fixed[:count] {
 		l.bytes += len(arg) + 1 + size_of(cstring)
 	}
 	if model_len > 0 {
@@ -229,14 +294,14 @@ argv_layout :: proc(exe_len, model_len: int, medium: bool) -> Layout {
 }
 
 // argv_entries is the number of argv entries (excluding the terminator).
-argv_entries :: proc(with_model: bool, medium := false) -> int {
-	return argv_layout(0, 1 if with_model else 0, medium).entries
+argv_entries :: proc(with_model: bool, medium := false, access: agent.Access_Level = .Locked) -> int {
+	return argv_layout(0, 1 if with_model else 0, medium, access).entries
 }
 
 // argv_storage_bytes is the storage of the argument vector. model_len 0 omits
 // the --model pair.
-argv_storage_bytes :: proc(exe_len, model_len: int, medium := false) -> int {
-	return argv_layout(exe_len, model_len, medium).bytes
+argv_storage_bytes :: proc(exe_len, model_len: int, medium := false, access: agent.Access_Level = .Locked) -> int {
+	return argv_layout(exe_len, model_len, medium, access).bytes
 }
 
 // build_argv assembles argv (argv[0] is the executable path). The selected
@@ -249,7 +314,7 @@ build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cst
 	if medium && (model == "" || model != h.model) {
 		return nil, make_error(.InvalidParams, 0, "medium effort requires the configured model")
 	}
-	layout := argv_layout(len(string(h.exe)), len(model), medium)
+	layout := argv_layout(len(string(h.exe)), len(model), medium, h.access)
 	entries := layout.entries
 	if entries + h.env_count > process.ARG_ENV_ENTRY_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "too many arguments")
@@ -264,7 +329,9 @@ build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cst
 	n := 0
 	vec[n] = h.exe
 	n += 1
-	for arg in FIXED_ARGS {
+	fixed: [ARGS_MAX]string
+	count := fixed_args(h.access, &fixed)
+	for arg in fixed[:count] {
 		cs, ok := process.to_cstr(arg, a)
 		if !ok {
 			return nil, make_error(.OutOfMemory, 0, "")

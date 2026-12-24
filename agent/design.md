@@ -26,6 +26,10 @@ free_pricing_keys :: proc(keys: []string, a: mem.Allocator)
 Effort :: enum u8 { Unset, None, Low, Medium, High, XHigh, Max }
 Tool_Policy :: enum u8 { NoTools, WebSearch, ShellReadonly }
 Permission_Mode :: enum u8 { None, Ask }
+Access_Level :: enum u8 { Locked, ReadOnly, WorkspaceWrite, DangerFullAccess }
+access_level_id :: proc(level: Access_Level) -> string
+parse_access_level :: proc(id: string) -> (level: Access_Level, ok: bool)
+Tool_Counts :: struct { started, finished, failed, denied: u32 }
 Env_Entry :: struct { name, value: string }
 Retry_Policy :: struct { max_attempts: u32, initial_delay_ms, max_delay_ms: u64 }
 clamp_retry :: proc(p: Retry_Policy) -> Retry_Policy
@@ -42,6 +46,7 @@ Session_Config :: struct {
     vendor_session_id: string,
     session_reuse: bool,
     retry: Retry_Policy,
+    access: Access_Level,
 }
 default_config :: proc(v: Vendor) -> Session_Config
 Image_Input :: struct { mime_type, data_base64, local_path: string }
@@ -60,7 +65,7 @@ Usage :: struct {
     reasoning_output_tokens, context_used, context_window: u64,
     cost_usd: f64,
 }
-Turn_Result :: struct { result_text, vendor_session_id, stop_reason: string, usage: Usage }
+Turn_Result :: struct { result_text, vendor_session_id, stop_reason: string, usage: Usage, allow_empty_text: bool, tools: Tool_Counts }
 Error_Kind :: enum u8 {
     None, UnsupportedProtocolVersion, EnvNotProvided, EnvConflict, InvalidParams,
     UnsupportedCapability, InterruptUnsupported, Cancelled, CloseTimeout, Process,
@@ -140,7 +145,10 @@ The enum order is the wire catalog order. Empty cells below mean absent and map 
 * Capability limits for drivers (the catalog stays static and grants nothing). `.Antigravity` is served only by the ACP driver, conditionally: an exact `Options.model_grant` equal to `Session_Config.model`, `session/set_model` only when the session's own model list names that model once, and no prompt bytes before a correlated acknowledgement. No ACP profile implements reasoning effort; any non-`Unset` effort is `UnsupportedCapability`. The Claude Code driver accepts effort `.Unset` and `.Medium` (with a concrete configured model) only. Neither claim is validated against a live provider.
 * Parse by exact byte equality, including case and length. Failure sets `ok=false` and conveys no usable vendor. Guard out-of-range enum values before indexing. Invalid metadata is zero and invalid pricing returns failure. Pricing preserves the model verbatim, even empty or prefixed. Antigravity alone prepends a separate `gemini/<model>` key before the original.
 * `default_config(v)` sets protocol `1.0`, the requested vendor and retry `{2, 500, 4000}` per `noko_adapter.rs`. Other fields are zero. Empty optional strings mean absent. Empty executable and API variable select catalog defaults at the provider. Environment entries have unique case-sensitive names within each slice. Reject duplicates and empty names. Keep the base snapshot and child overrides separate. No automatic forwarding of the entire snapshot to children.
-* Explicit `.NoTools`, `.None` permissions, no MCP registrations and web search off apply even to CLI drivers. This intentionally tightens Bukko's unset preset. Reject any other policy before open. Providers must enforce the restriction including argument overrides or return `.UnsupportedCapability`. A permission request is always denied. A denial event carries display text only.
+* Explicit `.NoTools`, `.None` permissions, no MCP registrations and web search off apply to every driver at every access level. Reject any other policy before open. A denial event carries display text only.
+* `access` is the only authority to run tools. Its zero value `.Locked` (`no-tools`) is the earlier behaviour: identical argv and wire output, and every permission request denied. A level above `.Locked` is stated by the caller, never chosen by Miko. A driver expresses it with the vendor's own switches or returns `.UnsupportedCapability` before anything is launched; it never substitutes another level. A value above `.DangerFullAccess` is `.InvalidParams`.
+* `agent/tools.odin` accounts tool activity in a bounded ledger keyed by tool ID (4096 IDs, 4096 denials, 256-byte IDs), proved in `agent/proofs/Tools.lean` and checked exhaustively by `agent/tools_test.odin`. Tools are reported as `.Warning` events with fixed text such as `tool started: execute`; no name, argument, output or path reaches an event or error. `describe_config` shows `access=` only above `.Locked`.
+* A turn that fails or is cancelled after a tool started has `unknown_outcome` true and `retryable` false, whether the driver or the core ended it.
 * A fresh call has empty vendor session ID and reuse off. Explicit resume or persistence must be honored or rejected by the provider. Core never silently resumes or replays history. Turn model and effort overrides win for that turn only. `.Unset` inherits, `.None` explicitly disables effort. Forward schema JSON unchanged. Require a nonblank prompt or at least one image. Each image needs a MIME type and at least one of base64 or local path. Preserve both when supplied, in input order. Drivers reject unusable inputs explicitly.
 
 ### Session and stream invariants

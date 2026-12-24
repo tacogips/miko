@@ -293,3 +293,20 @@ mise exec -- odin build claude/replay -out:.raven/claude-replay
 Coordinator integrates trace generation, executable replay and `mise run test`.
 Record final exit status and complete log path for each check. Incomplete
 logs cannot establish a pass. This design makes no executable verification claim.
+
+## Access levels
+
+`Options` is unchanged; `Session_Config.access` selects the level and is fixed
+at open. `.Locked` keeps the vector above. A tool level drops the `--tools`
+pair and sends `--permission-mode plan`, `acceptEdits` or `bypassPermissions`;
+the two confined levels also send `--setting-sources ""`. `request.odin`
+`fixed_args` is the only source of the fixed part.
+
+At a tool level the `system`/`init` record must report the requested
+`permissionMode`, else `.Protocol` code 17 (`P_ACCESS_MODE`); the same applies
+to a tool block or a successful result without a valid init. Complete
+`assistant` tool blocks start a tool, `user` tool results end it, subagent
+stream text is ignored, and `permission_denials` are counted without stopping
+the turn. A `control_request` still denies and stops, because stdin is closed.
+`plan` and `acceptEdits` are Claude permission rules, not an OS sandbox.
+The `permissionMode` init field has not been verified against a live CLI.

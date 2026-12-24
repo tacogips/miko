@@ -63,6 +63,33 @@ parse_vendor :: proc(id: string) -> (v: Vendor, ok: bool) {
 	return {}, false
 }
 
+@(private = "file")
+ACCESS_IDS := [Access_Level]string {
+	.Locked           = "no-tools",
+	.ReadOnly         = "read-only",
+	.WorkspaceWrite   = "workspace-write",
+	.DangerFullAccess = "danger-full-access",
+}
+
+// "" for an invalid value.
+access_level_id :: proc(level: Access_Level) -> string {
+	if level > .DangerFullAccess {
+		return ""
+	}
+	return ACCESS_IDS[level]
+}
+
+// Exact byte equality. An empty string never parses, so "unspecified" stays the
+// caller's decision. On failure `level` is meaningless.
+parse_access_level :: proc(id: string) -> (level: Access_Level, ok: bool) {
+	for candidate in Access_Level {
+		if ACCESS_IDS[candidate] == id {
+			return candidate, true
+		}
+	}
+	return {}, false
+}
+
 // Copies s into a. Empty input needs no allocation.
 dup_string :: proc(s: string, a: mem.Allocator) -> (out: string, ok: bool) {
 	if len(s) == 0 {

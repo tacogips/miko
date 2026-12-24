@@ -184,6 +184,12 @@ THREAD_CONFIG :: `{"web_search":"disabled","mcp_servers":{},"include_apply_patch
 	`"features":{"shell_tool":false,"unified_exec":false,"apply_patch_freeform":false,` +
 	`"web_search_request":false,"apps":false,"collab":false,"dynamic_tools":false}}`
 
+// The thread configuration of a tool level. The tool features of THREAD_CONFIG
+// stay on; web search, MCP, apps and subagents stay off, because a subagent
+// thread would be outside this turn's identity scope.
+THREAD_CONFIG_TOOLS :: `{"web_search":"disabled","mcp_servers":{},` +
+	`"features":{"web_search_request":false,"apps":false,"collab":false,"multi_agent":false,"dynamic_tools":false}}`
+
 DENIED_TEXT :: "permission request denied"
 RETRY_TEXT :: "Codex reported a transient error and is retrying"
 
@@ -315,10 +321,15 @@ build_initialized :: proc(b: ^Wbuf) -> bool {
 	return wb_put(b, `{"method":"initialized","params":{}}` + "\n")
 }
 
-build_thread_start :: proc(b: ^Wbuf, cwd, model: string) -> bool {
+build_thread_start :: proc(b: ^Wbuf, cwd, model: string, access: agent.Access_Level = .Locked) -> bool {
+	sandbox, config := "read-only", THREAD_CONFIG
+	if access != .Locked {
+		sandbox, config = agent.access_level_id(access), THREAD_CONFIG_TOOLS
+	}
 	ok := wb_put(b, `{"id":2,"method":"thread/start","params":{"ephemeral":true,"cwd":`) &&
 	      wb_put_json(b, cwd) &&
-	      wb_put(b, `,"sandbox":"read-only","approvalPolicy":"never","config":` + THREAD_CONFIG)
+	      wb_put(b, `,"sandbox":"`) && wb_put(b, sandbox) &&
+	      wb_put(b, `","approvalPolicy":"never","config":`) && wb_put(b, config)
 	if ok && model != "" {
 		ok = wb_put(b, `,"model":`) && wb_put_json(b, model)
 	}

@@ -61,6 +61,7 @@ Turn :: struct {
 	tmp_alloc:                               mem.Allocator,
 	sink:                                    agent.Event_Sink,
 	cancel:                                  agent.Cancel,
+	tools:                                   ^agent.Tool_Ledger, // empty at .Locked
 	deadline:                                u64,
 	a:                                       mem.Allocator,
 }
@@ -332,6 +333,54 @@ on_response :: proc(t: ^Turn, f: Frame) -> agent.Agent_Error {
 	return {}
 }
 
+tool_kind_of :: proc(name: string) -> agent.Tool_Kind {
+	switch name {
+	case "read", "ls":
+		return .Read
+	case "grep", "find":
+		return .Search
+	case "edit", "write":
+		return .Edit
+	case "bash":
+		return .Execute
+	}
+	return .Other
+}
+
+// One tool frame of a tool level. The lifecycle machine does not change.
+on_tool :: proc(t: ^Turn, f: Frame) -> agent.Agent_Error {
+	if f.tool_event == .Ignored {
+		return {}
+	}
+	if t.m.phase != .Streaming && t.m.phase != .Retrying && t.m.phase != .Fresh {
+		return proto("unexpected pi RPC tool event")
+	}
+	if !f.tool_valid {
+		return proto("invalid pi RPC tool event")
+	}
+	kind := tool_kind_of(f.tool_name)
+	change: agent.Tool_Change
+	status: agent.Tool_Status
+	if f.tool_event == .Start {
+		change, status = agent.tool_ledger_start(t.tools, f.tool_id, kind)
+	} else {
+		kind, change, status = agent.tool_ledger_end(t.tools, f.tool_id, kind, !f.tool_failed)
+	}
+	switch status {
+	case .Ok:
+	case .Bad_Id:
+		return proto("invalid pi RPC tool ID")
+	case .Limit:
+		return proto("too many pi RPC tool records")
+	case .Memory:
+		return {kind = .OutOfMemory}
+	}
+	if change != .None && t.sink.emit != nil && !t.sink.emit(t.sink.ctx, {kind = .Warning, text = agent.tool_text(kind, change)}) {
+		return {kind = .Cancelled, message = "sink refused"}
+	}
+	return {}
+}
+
 handle_frame :: proc(t: ^Turn, f: Frame) -> agent.Agent_Error {
 	m := &t.m
 	if m.terminal {
@@ -344,6 +393,9 @@ handle_frame :: proc(t: ^Turn, f: Frame) -> agent.Agent_Error {
 	case .Inert:
 		return {}
 	case .Tool:
+		if t.h.config.access != .Locked {
+			return on_tool(t, f)
+		}
 		_ = machine_fail(m, .Tool)
 		return fault_error(t)
 	case .Dialog:
@@ -406,7 +458,8 @@ feed :: proc(t: ^Turn, data: []u8) -> agent.Agent_Error {
 	rest := data
 	for len(rest) > 0 {
 		seg, has_lf := wire.next_segment(rest)
-		if !wire.take_bytes(&t.counters, u64(len(seg)), has_lf, FRAME_LIMIT, STDOUT_LIMIT) {
+		stdout_limit := u64(STDOUT_LIMIT) if t.h.config.access == .Locked else u64(TOOL_STDOUT_LIMIT)
+		if !wire.take_bytes(&t.counters, u64(len(seg)), has_lf, FRAME_LIMIT, stdout_limit) {
 			return proto("pi RPC output limit exceeded")
 		}
 		copy(t.frame[t.frame_len:], seg)
@@ -472,6 +525,10 @@ pump :: proc(t: ^Turn) -> agent.Agent_Error {
 		writing = t.out_at < len(t.out)
 	}
 	if !t.eof {
+		// At a tool level a tool child may hold stdout open after the leader
+		// exited, hiding EOF. Everything the leader wrote was in the pipe before
+		// this observation, so an empty pipe afterwards is the end of its output.
+		gone := t.h.config.access != .Locked && process.inspect_exit(child).state != .Running
 		n, status, rerr := process.read_some(child, t.chunk)
 		if n > 0 {
 			progressed = true
@@ -480,7 +537,12 @@ pump :: proc(t: ^Turn) -> agent.Agent_Error {
 			}
 		}
 		#partial switch status {
-		case .Progress, .Would_Block, .Interrupted:
+		case .Progress, .Interrupted:
+		case .Would_Block:
+			if gone {
+				t.eof = true
+				progressed = true
+			}
 		case .Eof:
 			t.eof = true
 			progressed = true
@@ -680,7 +742,22 @@ create_private_dir :: proc(h: ^Handle, sink: agent.Event_Sink) -> (private_dir, 
 	return dir, home_path, tmp_path, {}
 }
 
+// Every error of the attempt is judged against the tools it started. This is a
+// wrapper because a deferred statement cannot change what is returned.
 prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink: agent.Event_Sink, cancel: agent.Cancel, scratch: mem.Allocator) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
+	ledger: agent.Tool_Ledger
+	agent.tool_ledger_init(&ledger, scratch)
+	defer agent.tool_ledger_destroy(&ledger)
+	result, err = prompt_once(handle, input, attempt, sink, cancel, scratch, &ledger)
+	err = agent.tool_ledger_error(&ledger, err)
+	if err.kind == .None {
+		result.tools = ledger.counts
+	}
+	return
+}
+
+@(private = "file")
+prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink: agent.Event_Sink, cancel: agent.Cancel, scratch: mem.Allocator, ledger: ^agent.Tool_Ledger) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
 	h := (^Handle)(handle)
 	if h == nil || h.closed || h.prompted {
 		return {}, {kind = .Internal, message = "invalid pi RPC prompt state"}
@@ -712,6 +789,7 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 
 	t: Turn
 	t.h = h
+	t.tools = ledger
 	t.a = h.alloc
 	t.sink = sink
 	t.cancel = cancel
@@ -732,7 +810,15 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 		_ = os.remove_all(private_dir)
 	}
 
-	if e := launch(&t.owner, h.options, model, credential, "", home, tmp, cancel, h.deadline, h.alloc); e.kind != .None {
+	tools_csv := ""
+	if names, _ := level_tools(h.config.access); len(names) > 0 {
+		csv, csv_ok := admit_tools(h.options.allowed_tools, names, h.alloc)
+		if !csv_ok {
+			return {}, {kind = .OutOfMemory}
+		}
+		tools_csv = csv
+	}
+	if e := launch(&t.owner, h.options, model, credential, tools_csv, home, tmp, cancel, h.deadline, h.alloc); e.kind != .None {
 		return {}, e
 	}
 	grace := h.options.grace_ms

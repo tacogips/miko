@@ -11,6 +11,7 @@ import "../process"
 
 FRAME_LIMIT :: 1024 * 1024 // payload before LF, optional CR included
 STDOUT_LIMIT :: 16 * 1024 * 1024 // every byte read, skipped or not
+TOOL_STDOUT_LIMIT :: 64 * 1024 * 1024 // the same at a tool level
 FRAME_COUNT_LIMIT :: 65536
 PROMPT_LIMIT :: 4 * 1024 * 1024
 TEXT_LIMIT :: 4 * 1024 * 1024 // aggregate decoded display text
@@ -115,8 +116,7 @@ tool_syntax :: proc(t: string) -> bool {
 
 // Pure admission of a named tool subset (policy.rs): every name must be
 // well-formed and granted. The canonical value is the sorted, de-duplicated
-// comma list that --tools would carry. Miko requires NoTools, so the driver
-// never launches with a nonempty list; this exists to test the admission rule.
+// comma list that --tools carries at a tool level; .Locked requests none.
 admit_tools :: proc(grant, requested: []string, a: mem.Allocator) -> (csv: string, ok: bool) {
 	if len(requested) == 0 {
 		return "", true
@@ -169,10 +169,25 @@ admit_tools :: proc(grant, requested: []string, a: mem.Allocator) -> (csv: strin
 	return string(buf), true
 }
 
+// The built-in tools of each tool level. There is no sandbox switch, so the
+// list is the whole confinement and is never trimmed to fit the grant.
+PI_READ_TOOLS := [?]string{"find", "grep", "ls", "read"}
+PI_DANGER_TOOLS := [?]string{"bash", "edit", "find", "grep", "ls", "read", "write"}
+
+level_tools :: proc(access: agent.Access_Level) -> (names: []string, ok: bool) {
+	switch access {
+	case .Locked: return nil, true
+	case .ReadOnly: return PI_READ_TOOLS[:], true
+	case .WorkspaceWrite: return nil, false
+	case .DangerFullAccess: return PI_DANGER_TOOLS[:], true
+	}
+	return nil, false
+}
+
 ARGV_MAX :: 20
 
 // Fixed argument vector (policy.rs order). Entry 0 is filled by the caller with
-// the launcher. tools_csv is empty for NoTools; model is empty to let the child
+// the launcher. tools_csv is empty at .Locked; model is empty to let the child
 // choose. Strings are borrowed.
 build_argv :: proc(out: ^[ARGV_MAX]string, model, tools_csv: string) -> int {
 	fixed := [?]string{
@@ -252,6 +267,18 @@ validate_config :: proc(o: ^Options, c: agent.Session_Config) -> agent.Agent_Err
 	}
 	if c.effort != .Unset || c.web_search || c.permissions != .None || c.tool_policy != .NoTools {
 		return unsupported("unsupported pi RPC configuration")
+	}
+	if c.access > .DangerFullAccess {
+		return invalid("unknown access level")
+	}
+	tools, expressible := level_tools(c.access)
+	if !expressible {
+		return unsupported("pi RPC cannot confine writes to the workspace")
+	}
+	for name in tools {
+		if !in_grant(o.allowed_tools, name) {
+			return unsupported("pi RPC tool is not granted")
+		}
 	}
 	if len(c.env) != 0 {
 		return unsupported("pi RPC does not accept caller environment")

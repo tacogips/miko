@@ -328,3 +328,17 @@ openai_request_is_sorted_escaped_and_model_override_wins :: proc(t: ^testing.T) 
 		finish(&out, &e)
 	}
 }
+
+@(test)
+access_levels_above_locked_are_refused_before_sending :: proc(t: ^testing.T) {
+	for level in ([?]agent.Access_Level{.ReadOnly, .WorkspaceWrite, .DangerFullAccess}) {
+		e: Env
+		env_init(&e, .OpenAi, 200, []string{})
+		cfg := env_config(&e)
+		cfg.access = level
+		out := env_run(&e, cfg, agent.Turn_Input{prompt = "x"})
+		testing.expect_value(t, out.err.kind, agent.Error_Kind.UnsupportedCapability)
+		testing.expect_value(t, e.fake.sends, 0)
+		finish(&out, &e)
+	}
+}

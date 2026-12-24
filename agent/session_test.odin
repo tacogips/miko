@@ -788,3 +788,143 @@ test_machine_safe_after_every_run :: proc(t: ^testing.T) {
 	testing.expect_value(t, m.attempts, u32(3))
 	testing.expect_value(t, m.waits, u32(2))
 }
+
+// --- access levels and tool outcomes -------------------------------------------------
+
+@(test)
+test_access_levels_reach_the_driver :: proc(t: ^testing.T) {
+	levels := [?]Access_Level{.Locked, .ReadOnly, .WorkspaceWrite, .DangerFullAccess}
+	for level, i in levels {
+		cfg := default_config(.Codex)
+		cfg.access = level
+		p: Probe
+		p.emit_result = true
+		r: Recorder
+		rec_init(&r)
+		out := run_turn(probe_driver(&p), cfg, simple_input(), rec_sink(&r), Cancel{}, context.allocator)
+		testing.expect_value(t, out.err.kind, Error_Kind.None)
+		testing.expect_value(t, int(p.cfg.access), i)
+		free_outcome(&out, context.allocator)
+		rec_free(&r)
+	}
+	bad := default_config(.Codex)
+	bad.access = Access_Level(4)
+	expect_rejected(t, bad, simple_input(), .InvalidParams, "access level")
+}
+
+@(test)
+test_access_level_ids :: proc(t: ^testing.T) {
+	levels := [?]Access_Level{.Locked, .ReadOnly, .WorkspaceWrite, .DangerFullAccess}
+	ids := [?]string{"no-tools", "read-only", "workspace-write", "danger-full-access"}
+	testing.expect_value(t, int(Access_Level.Locked), 0)
+	for level, i in levels {
+		testing.expect_value(t, access_level_id(level), ids[i])
+		got, ok := parse_access_level(ids[i])
+		testing.expect(t, ok)
+		testing.expect_value(t, got, level)
+	}
+	testing.expect_value(t, access_level_id(Access_Level(4)), "")
+	for bad in ([?]string{"", "Read-Only", "full"}) {
+		_, ok := parse_access_level(bad)
+		testing.expectf(t, !ok, "%q parsed", bad)
+	}
+}
+
+@(test)
+test_describe_config_names_only_unlocked_access :: proc(t: ^testing.T) {
+	cfg := default_config(.Codex)
+	text, ok := describe_config(cfg, context.allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, text, "Session_Config{vendor=codex protocol=1.0 model= executable= api_key_env= arguments=0 env=[] extra_env=[] tools=0 permissions=0 web_search=false retry=2}")
+	free_string(text, context.allocator)
+	cfg.access = .DangerFullAccess
+	text, ok = describe_config(cfg, context.allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, text, "Session_Config{vendor=codex protocol=1.0 model= executable= api_key_env= arguments=0 env=[] extra_env=[] tools=0 permissions=0 web_search=false access=danger-full-access retry=2}")
+	free_string(text, context.allocator)
+}
+
+@(test)
+test_tool_counts_survive_run_turn :: proc(t: ^testing.T) {
+	counts := Tool_Counts{started = 3, finished = 2, failed = 1, denied = 1}
+	steps := [?]Script_Step{st_finish(Turn_Result{result_text = "ok", tools = counts})}
+	script := Script{steps = steps[:]}
+	r: Recorder
+	rec_init(&r)
+	out := run_scripted(&script, default_config(.Codex), &r, Cancel{}, context.allocator)
+	defer free_outcome(&out, context.allocator)
+	defer rec_free(&r)
+	testing.expect_value(t, out.result.tools, counts)
+}
+
+@(private = "file")
+expect_tool_outcome :: proc(t: ^testing.T, out: Outcome, kind: Error_Kind, started: u32, what: string) {
+	testing.expectf(t, out.err.kind == kind, "%s: kind %v", what, out.err.kind)
+	testing.expectf(t, out.err.unknown_outcome == (started > 0), "%s: unknown %v", what, out.err.unknown_outcome)
+	testing.expectf(t, !out.err.retryable, "%s: retryable", what)
+	testing.expectf(t, out.attempts == 1, "%s: attempts %d", what, out.attempts)
+}
+
+@(test)
+test_core_failure_after_a_tool_is_unknown :: proc(t: ^testing.T) {
+	for started in ([?]u32{0, 1}) {
+		// (a) blank text.
+		{
+			steps := [?]Script_Step{st_finish(Turn_Result{tools = {started = started}})}
+			script := Script{steps = steps[:]}
+			r: Recorder
+			rec_init(&r)
+			out := run_scripted(&script, default_config(.Codex), &r, Cancel{}, context.allocator)
+			expect_tool_outcome(t, out, .EmptyResponse, started, "empty")
+			free_outcome(&out, context.allocator)
+			rec_free(&r)
+		}
+		// (b) a token that trips after the driver's last poll.
+		{
+			steps := [?]Script_Step{st_finish(Turn_Result{result_text = "ok", tools = {started = started}})}
+			script := Script{steps = steps[:]}
+			flag := Cancel_Flag{trip_after = 3}
+			r: Recorder
+			rec_init(&r)
+			out := run_scripted(&script, default_config(.Codex), &r, flag_cancel(&flag), context.allocator)
+			expect_tool_outcome(t, out, .Cancelled, started, "late cancel")
+			free_outcome(&out, context.allocator)
+			rec_free(&r)
+		}
+	}
+	// (c) a sink that refuses the final flush: the held tail is delivered only there.
+	{
+		cfg := default_config(.OpenAi)
+		cfg.env = []Env_Entry{{"MY_API_KEY", SECRET_VALUE}}
+		steps := [?]Script_Step{st_emit(.TextDelta, "sk-"), st_finish(Turn_Result{result_text = "ok", tools = {started = 1}})}
+		script := Script{steps = steps[:]}
+		r: Recorder
+		rec_init(&r, 1)
+		out := run_scripted(&script, cfg, &r, Cancel{}, context.allocator)
+		testing.expect_value(t, script.cursor, 2)
+		expect_tool_outcome(t, out, .Cancelled, 1, "refused flush")
+		free_outcome(&out, context.allocator)
+		rec_free(&r)
+	}
+	// (d) a failing copy of the result.
+	{
+		copies := 0
+		for fail_from in 0 ..< 400 {
+			g: Leak_Guard
+			a := leak_begin(&g, fail_from)
+			steps := [?]Script_Step{st_finish(Turn_Result{result_text = "answer", vendor_session_id = "sid", stop_reason = "end", tools = {started = 1}})}
+			script := Script{steps = steps[:]}
+			r: Recorder
+			rec_init(&r)
+			out := run_scripted(&script, default_config(.Codex), &r, Cancel{}, a)
+			if out.err.kind == .OutOfMemory && script.cursor == 1 {
+				copies += 1
+				expect_tool_outcome(t, out, .OutOfMemory, 1, "copy failure")
+			}
+			free_outcome(&out, a)
+			leak_end(t, &g, "tool copy sweep")
+			rec_free(&r)
+		}
+		testing.expect(t, copies > 0, "no result copy failed")
+	}
+}

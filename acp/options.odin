@@ -107,6 +107,14 @@ validate :: proc(o: ^Options, c: agent.Session_Config, input: agent.Turn_Input) 
  if input.effort_override != .Unset || c.effort != .Unset {
   return {kind = .UnsupportedCapability, message = "ACP does not implement reasoning effort"}
  }
+ if c.access > .DangerFullAccess {
+  return {kind = .InvalidParams, message = "unknown access level"}
+ }
+ // ACP has no field with which a client can confine an agent, and project
+ // configuration merges over the injected rules: only full access is expressible.
+ if c.access == .ReadOnly || c.access == .WorkspaceWrite {
+  return {kind = .UnsupportedCapability, message = "ACP cannot confine an agent to this access level"}
+ }
  if len(input.images) != 0 || input.output_schema_json != "" || input.effort_override != .Unset || c.effort != .Unset || c.permissions != .None || c.tool_policy != .NoTools || c.web_search || c.system_prompt != "" || c.base_url != "" || c.provider_name != "" || c.api_key_env != "" {
   return {kind = .UnsupportedCapability, message = "unsupported ACP configuration"}
  }

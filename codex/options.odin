@@ -60,6 +60,8 @@ Handle :: struct {
 	envp:                                    [^]cstring,
 	cwd_s, codex_home, model, system_prompt: string,
 	effort:                                  agent.Effort,
+	access:                                  agent.Access_Level, // fixed at open
+	tools:                                   agent.Tool_Ledger, // empty at .Locked
 	child:                                   process.Child, // the single owner of pid and pipe ends
 	lost:                                    bool, // leader ownership confirmed lost
 	reap_fault:                              bool, // shutdown could not consume the status
@@ -181,7 +183,18 @@ admit_config :: proc(config: agent.Session_Config, o: ^Options) -> agent.Agent_E
 	if config.effort > .Max {
 		return make_error(.InvalidParams, 0, "unknown effort level")
 	}
-	if o == nil || !o.trusted_profile {
+	if config.access > .DangerFullAccess {
+		return make_error(.InvalidParams, 0, "unknown access level")
+	}
+	if o == nil {
+		return make_error(.UnsupportedCapability, 0, "restricted executable profile is not asserted")
+	}
+	// The profile asserts an executable that cannot run tools, so it contradicts
+	// every tool level.
+	if config.access != .Locked && o.trusted_profile {
+		return make_error(.UnsupportedCapability, 0, "a restricted profile cannot run tools")
+	}
+	if config.access == .Locked && !o.trusted_profile {
 		return make_error(.UnsupportedCapability, 0, "restricted executable profile is not asserted")
 	}
 	if config.model != "" && !valid_model(config.model) {
@@ -297,6 +310,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	h.envp = envp
 	h.model, h.system_prompt, h.cwd_s, h.codex_home = model, sys, wd, ch
 	h.effort = config.effort
+	h.access = config.access
 	h.cancel = cancel
 	h.spawn_hook = options.spawn_hook
 	h.hook_ctx = options.hook_ctx
@@ -341,6 +355,7 @@ init_handle :: proc(h: ^Handle, limits: Limits, scratch: mem.Allocator) -> bool 
 	h.scratch = scratch
 	process.child_init(&h.child)
 	h.core = core_init(EARLY_MAX_DEFAULT)
+	agent.tool_ledger_init(&h.tools, scratch)
 	wb_init(&h.line, scratch)
 	wb_init(&h.outbox, scratch)
 	var_marks, mk_err := make([dynamic]Mark, 0, 8, scratch)
@@ -380,6 +395,7 @@ release_handle :: proc(h: ^Handle) {
 	process.wipe_envp(h.envp)
 	process.close_stdin(&h.child)
 	process.close_stdout(&h.child)
+	agent.tool_ledger_destroy(&h.tools)
 	wire.wipe_arena_destroy(&h.arena)
 	h.arena_alloc = {}
 }

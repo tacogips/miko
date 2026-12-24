@@ -441,6 +441,9 @@ validate_request :: proc(d: Driver, config: Session_Config, input: Turn_Input) -
 	if !vendor_valid(config.vendor) {
 		return {kind = .InvalidParams, message = "unknown vendor"}
 	}
+	if config.access > .DangerFullAccess {
+		return {kind = .InvalidParams, message = "unknown access level"}
+	}
 	if config.tool_policy != .NoTools {
 		return {kind = .UnsupportedCapability, message = "tools are not available to this session"}
 	}
@@ -543,6 +546,7 @@ turn_complete :: proc(t: ^Turn, result: Turn_Result) -> (ok: bool, err: Agent_Er
 		stop_reason       = stop,
 		usage             = usage,
 		allow_empty_text  = result.allow_empty_text,
+		tools             = result.tools,
 	}
 	t.have_final = true
 	return true, {}
@@ -636,6 +640,14 @@ turn_drive :: proc(t: ^Turn) {
 			}
 			// Observe cancellation requested by the final flush callback.
 			turn_sync_cancel(t)
+		}
+
+		// The driver succeeded, but its tools may have changed the world.
+		if result.tools.started > 0 && (!report.ok || t.cancelled) {
+			t.primary.unknown_outcome = true
+			t.primary.retryable = false
+			report.unknown_outcome = true
+			report.retryable = false
 		}
 
 		switch machine_prompt_done(m, report) {

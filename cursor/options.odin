@@ -13,6 +13,10 @@ import "../wire"
 FRAME_LIMIT :: 1024 * 1024 // one stdout line before LF, CR included
 STDOUT_LIMIT :: 16 * 1024 * 1024 // raw stdout bytes including delimiters
 RECORD_LIMIT :: 4096 // nonempty records retained as progress
+// Larger bounds of a tool level: tool records carry arguments and output.
+TOOL_FRAME_LIMIT :: 8 * 1024 * 1024
+TOOL_STDOUT_LIMIT :: 64 * 1024 * 1024
+TOOL_RECORD_LIMIT :: 65536
 NAME_LIMIT :: 256 // model and session ID, also after resolution
 CHUNK_BYTES :: 64 * 1024
 TURN_MAX_MS :: 86_400_000
@@ -72,7 +76,7 @@ validate_config :: proc(o: ^Options, c: agent.Session_Config) -> agent.Agent_Err
 	if c.protocol_version != agent.AGENT_PROTOCOL_VERSION {
 		return {kind = .UnsupportedProtocolVersion}
 	}
-	if c.effort > .Max || c.tool_policy > .ShellReadonly || c.permissions > .Ask {
+	if c.effort > .Max || c.tool_policy > .ShellReadonly || c.permissions > .Ask || c.access > .DangerFullAccess {
 		return invalid("invalid cursor enumeration")
 	}
 	if c.executable != o.executable || c.working_dir != o.working_dir {
@@ -86,6 +90,11 @@ validate_config :: proc(o: ^Options, c: agent.Session_Config) -> agent.Agent_Err
 	}
 	if c.web_search || c.permissions != .None || c.tool_policy != .NoTools {
 		return unsupported("cursor permits no tools, search or permissions")
+	}
+	// --force removes every confinement, and without it print mode grants no
+	// edit: no switch expresses "edit the workspace but stay confined".
+	if c.access == .WorkspaceWrite {
+		return unsupported("cursor cannot confine writes to the workspace")
 	}
 	if c.session_reuse {
 		return unsupported("cursor does not persist sessions")
@@ -251,16 +260,17 @@ select_model :: proc(buf: ^Model_Buf, c: agent.Session_Config, i: agent.Turn_Inp
 
 // --- request ----------------------------------------------------------------------
 
-ARGV_MAX :: 10
+ARGV_MAX :: 15
 
 Request :: struct {
 	words: [ARGV_MAX]string,
 	count: int,
 }
 
-// argv after the executable: --print --output-format stream-json, optional
+// argv after the executable: --print --output-format stream-json, the switches
+// of the access level (none at .Locked), optional
 // --resume ID, optional --model MODEL, then -- and one literal prompt.
-build_request :: proc(r: ^Request, exe, resume, model, prompt: string) {
+build_request :: proc(r: ^Request, exe, resume, model, prompt: string, access: agent.Access_Level = .Locked) {
 	n := 0
 	put :: proc(into: ^Request, at: ^int, word: string) {
 		into.words[at^] = word
@@ -270,6 +280,19 @@ build_request :: proc(r: ^Request, exe, resume, model, prompt: string) {
 	put(r, &n, "--print")
 	put(r, &n, "--output-format")
 	put(r, &n, "stream-json")
+	#partial switch access {
+	case .ReadOnly:
+		put(r, &n, "--mode")
+		put(r, &n, "ask")
+		put(r, &n, "--sandbox")
+		put(r, &n, "enabled")
+		put(r, &n, "--trust")
+	case .DangerFullAccess:
+		put(r, &n, "--force")
+		put(r, &n, "--sandbox")
+		put(r, &n, "disabled")
+		put(r, &n, "--trust")
+	}
 	if resume != "" {
 		put(r, &n, "--resume")
 		put(r, &n, resume)

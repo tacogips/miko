@@ -197,3 +197,19 @@ path for each command. No execution evidence is claimed by this design.
 git diff --check HEAD
 mise run --jobs 1 test:cursor ::: verify:packages ::: test:neutral ::: test:consumer
 ```
+
+## Access levels
+
+`.Locked` keeps the request above. `.ReadOnly` adds `--mode ask --sandbox
+enabled --trust` and `.DangerFullAccess` adds `--force --sandbox disabled
+--trust` after `stream-json`. `.WorkspaceWrite` is refused: `--force` removes
+confinement even with the sandbox enabled, and without it print mode grants no
+edit. The `--mode ask` mapping and the tool result shape are unverified against
+a live CLI. At a tool level `tool_call` records need `call_id`, a `started` or
+`completed` subtype and exactly one `*ToolCall` object, and the limits are
+8 MiB per line, 64 MiB of stdout and 65536 records. The admission rules on
+tools above apply to `.Locked`.
+
+A tool child may hold stdout open after the CLI exited. At a tool level an
+empty pipe observed after the leader exit ends the output; the residual group
+kill then removes the child. At `.Locked` the driver still waits for EOF.

@@ -39,7 +39,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn"]
+depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access"]
 
 [tasks."test:consumer"]
 depends = ["builds:prepare"]
@@ -323,4 +323,27 @@ for mode in none speed; do
   "$RAVEN_RUN_DIR/httpturn-consumer-$mode"
 done
 python3 tests/httpturn/isolated.py
+'''
+
+[tasks."verify:full-access"]
+description = "Access levels: ledger proof and tests, exact driver switches, refusals, tool accounting, group cleanup and mutation controls"
+depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+work="$RAVEN_RUN_DIR"
+.raven/raven lean prove agent/proofs/Tools.lean
+if grep -nE '\b(sorry|admit)\b' agent/proofs/Tools.lean; then exit 1; fi
+odin test agent -vet -debug -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/agent-tests"
+mkdir "$work/bin"
+odin build tests/full_access/fixture -vet -out:"$work/fixture"
+for name in claude codex cursor acp pi; do
+  cp "$work/fixture" "$work/bin/$name"
+done
+for mode in none speed; do
+  odin build tests/full_access/consumer -vet -o:"$mode" -out:"$work/consumer-$mode"
+  mkdir "$work/run-$mode"
+  python3 -I -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=120,check=True)' "$work/consumer-$mode" "$work/bin" "$work/run-$mode"
+done
+python3 -B tests/full_access/mutations.py "$work/bin" "$work"
 '''

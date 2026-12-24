@@ -30,6 +30,7 @@ P_USAGE :: 13
 P_JSON_LIMIT :: 14
 P_ANSWER_LIMIT :: 15
 P_OUTPUT_AFTER_EXIT :: 16
+P_ACCESS_MODE :: 17 // the applied permission mode is missing or differs
 
 Answer_Src :: enum u8 {
 	None,
@@ -88,6 +89,8 @@ Run :: struct {
 	have_final:     bool,
 	have_last:      bool,
 	result_seen:    bool,
+	tools:          agent.Tool_Ledger, // empty at .Locked
+	mode_ok:        bool, // a valid init confirmed the requested mode
 
 	failed:         bool,
 	failure:        Failure,
@@ -185,6 +188,123 @@ deny :: proc(r: ^Run) {
 	}
 	emit(r, agent.Event{kind = .PermissionDenied, text = "tool or permission request denied"})
 	latch(r, .UnsupportedCapability, 0, "tool or permission request denied", .Deny)
+}
+
+// --- tools at a tool level -----------------------------------------------------
+
+mode_missing :: proc(r: ^Run) -> bool {
+	return r.h.access != .Locked && !r.mode_ok
+}
+
+tool_kind_of :: proc(name: string) -> agent.Tool_Kind {
+	switch name {
+	case "Read":
+		return .Read
+	case "Glob", "Grep", "WebSearch", "WebFetch":
+		return .Search
+	case "Edit", "Write", "MultiEdit", "NotebookEdit":
+		return .Edit
+	case "Bash", "BashOutput", "KillShell":
+		return .Execute
+	}
+	return .Other
+}
+
+// tool_accept turns a ledger status into the failure it stands for.
+tool_accept :: proc(r: ^Run, status: agent.Tool_Status) -> bool {
+	switch status {
+	case .Ok:
+		return true
+	case .Bad_Id:
+		protocol(r, P_BAD_FIELD, "invalid tool id")
+	case .Limit:
+		protocol(r, P_TURN_LIMIT, "tool limit exceeded")
+	case .Memory:
+		latch(r, .OutOfMemory, 0, "", .Fault)
+	}
+	return false
+}
+
+tool_note :: proc(r: ^Run, kind: agent.Tool_Kind, change: agent.Tool_Change) {
+	if change != .None {
+		emit(r, agent.Event{kind = .Warning, text = agent.tool_text(kind, change)})
+	}
+}
+
+// walk_tools accounts every tool block and tool result of message.content.
+// ok is false once a failure is latched.
+walk_tools :: proc(r: ^Run, v: wire.Json, what: string) -> (ok: bool) {
+	msg, present, mok := opt_kind(v, "message", .Object)
+	if !mok {
+		protocol(r, P_BAD_FIELD, what)
+		return false
+	}
+	if !present {
+		return true
+	}
+	content, cfound := wire.json_get(msg, "content")
+	if !cfound || content.kind == .Null || content.kind == .String {
+		return true
+	}
+	if content.kind != .Array {
+		protocol(r, P_BAD_FIELD, what)
+		return false
+	}
+	for item in content.items {
+		if item.kind != .Object {
+			protocol(r, P_BAD_FIELD, what)
+			return false
+		}
+		t, has_t, t_ok := wire.json_string(item, "type")
+		if !t_ok || !has_t {
+			protocol(r, P_BAD_FIELD, what)
+			return false
+		}
+		if !is_tool_type(t) {
+			continue
+		}
+		if mode_missing(r) {
+			protocol(r, P_ACCESS_MODE, "tool use before the access mode was confirmed")
+			return false
+		}
+		if t == "tool_result" {
+			id, _, id_ok := wire.json_string(item, "tool_use_id")
+			failed := false
+			if e, found := wire.json_get(item, "is_error"); found && e.kind != .Null {
+				if e.kind != .Bool {
+					protocol(r, P_BAD_FIELD, what)
+					return false
+				}
+				failed = e.boolean
+			}
+			if !id_ok {
+				protocol(r, P_BAD_FIELD, what)
+				return false
+			}
+			kind, change, status := agent.tool_ledger_end(&r.tools, id, .Other, !failed)
+			if !tool_accept(r, status) {
+				return false
+			}
+			tool_note(r, kind, change)
+		} else {
+			id, _, id_ok := wire.json_string(item, "id")
+			name, _, name_ok := wire.json_string(item, "name")
+			if !id_ok || !name_ok {
+				protocol(r, P_BAD_FIELD, what)
+				return false
+			}
+			kind := tool_kind_of(name)
+			change, status := agent.tool_ledger_start(&r.tools, id, kind)
+			if !tool_accept(r, status) {
+				return false
+			}
+			tool_note(r, kind, change)
+		}
+		if r.failed {
+			return false
+		}
+	}
+	return true
 }
 
 // --- stdout line assembly ---------------------------------------------------
@@ -349,6 +469,10 @@ handle_frame :: proc(r: ^Run, v: wire.Json) {
 	case "assistant":
 		on_assistant(r, v)
 	case "user":
+		if r.h.access != .Locked {
+			walk_tools(r, v, "invalid user message")
+			return
+		}
 		tool, bad := scan_tools(v)
 		if bad {
 			protocol(r, P_BAD_FIELD, "invalid user message")
@@ -361,6 +485,10 @@ handle_frame :: proc(r: ^Run, v: wire.Json) {
 		deny(r)
 	case "rate_limit_event", "keep_alive":
 		// progress only
+	case "tool_progress", "tool_use_summary":
+		if r.h.access == .Locked {
+			protocol(r, P_UNKNOWN_TYPE, "unknown record type")
+		}
 	case:
 		protocol(r, P_UNKNOWN_TYPE, "unknown record type")
 	}
@@ -374,6 +502,14 @@ on_system :: proc(r: ^Run, v: wire.Json) {
 	}
 	if subtype != "init" {
 		return
+	}
+	if r.h.access != .Locked {
+		mode, mode_present, mode_ok := wire.json_string(v, "permissionMode")
+		if !mode_ok || !mode_present || mode != permission_mode(r.h.access) {
+			protocol(r, P_ACCESS_MODE, "permission mode was not applied")
+			return
+		}
+		r.mode_ok = true
 	}
 	model, present, ok := wire.json_string(v, "model")
 	if !ok {
@@ -399,6 +535,16 @@ on_stream_event :: proc(r: ^Run, v: wire.Json) {
 		protocol(r, P_BAD_FIELD, "invalid stream event type")
 		return
 	}
+	if r.h.access != .Locked {
+		_, has_parent, parent_ok := wire.json_string(v, "parent_tool_use_id")
+		if !parent_ok {
+			protocol(r, P_BAD_FIELD, "invalid parent tool use id")
+			return
+		}
+		if has_parent {
+			return // subagent text is not the answer
+		}
+	}
 	switch etype {
 	case "content_block_start":
 		cb, cfound, cb_ok := opt_kind(ev, "content_block", .Object)
@@ -412,7 +558,7 @@ on_stream_event :: proc(r: ^Run, v: wire.Json) {
 				protocol(r, P_BAD_FIELD, "invalid content block type")
 				return
 			}
-			if is_tool_type(t) {
+			if is_tool_type(t) && r.h.access == .Locked {
 				deny(r)
 			}
 		}
@@ -456,7 +602,10 @@ on_stream_event :: proc(r: ^Run, v: wire.Json) {
 				emit(r, agent.Event{kind = .ThinkingDelta, text = text})
 			}
 		case "input_json_delta":
-			deny(r)
+			// At a tool level the complete message is counted instead.
+			if r.h.access == .Locked {
+				deny(r)
+			}
 		case:
 			// signature and citation deltas carry no answer
 		}
@@ -464,14 +613,20 @@ on_stream_event :: proc(r: ^Run, v: wire.Json) {
 }
 
 on_assistant :: proc(r: ^Run, v: wire.Json) {
-	tool, bad := scan_tools(v)
-	if tool {
-		deny(r)
-		return
-	}
-	if bad {
-		protocol(r, P_BAD_FIELD, "invalid assistant message")
-		return
+	if r.h.access != .Locked {
+		if !walk_tools(r, v, "invalid assistant message") {
+			return
+		}
+	} else {
+		tool, bad := scan_tools(v)
+		if tool {
+			deny(r)
+			return
+		}
+		if bad {
+			protocol(r, P_BAD_FIELD, "invalid assistant message")
+			return
+		}
 	}
 	if e, has_err := wire.json_get(v, "error"); has_err && e.kind != .Null && !(e.kind == .Bool && !e.boolean) {
 		latch(r, .Process, 0, "provider reported failure", .Provider_Fail)
@@ -609,8 +764,20 @@ on_result :: proc(r: ^Run, v: wire.Json) {
 		return
 	}
 	if pd_found && len(pd.items) > 0 {
-		deny(r)
-		return
+		if r.h.access == .Locked {
+			deny(r)
+			return
+		}
+		// The turn survived these denials, so they are only counted.
+		for _ in pd.items {
+			if !tool_accept(r, agent.tool_ledger_deny(&r.tools)) {
+				return
+			}
+			emit(r, agent.Event{kind = .PermissionDenied, text = "tool or permission request denied"})
+			if r.failed {
+				return
+			}
+		}
 	}
 	subtype, _, sub_ok := wire.json_string(v, "subtype")
 	is_error := false
@@ -627,6 +794,10 @@ on_result :: proc(r: ^Run, v: wire.Json) {
 	}
 	if is_error || subtype != "success" {
 		latch(r, .Process, 0, "provider reported failure", .Provider_Fail)
+		return
+	}
+	if mode_missing(r) {
+		protocol(r, P_ACCESS_MODE, "success without a confirmed access mode")
 		return
 	}
 	text, text_present, text_ok := wire.json_string(v, "result")

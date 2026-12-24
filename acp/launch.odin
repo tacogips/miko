@@ -53,6 +53,7 @@ launch :: proc(out: ^Launch, o: ^Options, c: agent.Session_Config, input: agent.
  count := 3
  if c.vendor == .OpenCodeAcp {
   config := `{"share":"disabled","autoupdate":false,"permission":{"*":"ask","edit":"ask","bash":"ask","webfetch":"ask"}`
+  if c.access == .DangerFullAccess { config = `{"share":"disabled","autoupdate":false,"permission":{"*":"allow"}` }
   if concrete {
    encoded, err := json.marshal(c.model, {}, a)
    if err != nil { return {kind = .OutOfMemory} }
