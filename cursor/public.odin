@@ -7,6 +7,14 @@ package cursor
 
 import "../agent"
 
+// Cursor has no effort switch: an effort is part of the model name. The caller
+// states how the selected model spells it; no model name is recognized.
+Effort_Form :: enum u8 {
+	Suffix, // "-high"; Medium keeps a name without an effort suffix
+	Long_Suffix, // the same, but XHigh is "-extra-high" and Medium is always written
+	Exact, // the model is never changed and an effort is ignored
+}
+
 // Options are host-owned, immutable and borrowed until the driver is closed.
 // All fields are required. The host provisions the directories privately and
 // keeps credentials and project settings out of them.
@@ -16,6 +24,7 @@ Options :: struct {
 	home:        string, // private HOME, distinct from the other two
 	tmp_dir:     string, // private TMPDIR, distinct from the other two
 	timeout_ms:  u64, // positive turn budget in ms, started at open
+	effort_form: Effort_Form, // how an effort is written into the model
 }
 
 // driver binds a synchronous agent.Driver to options. options must outlive

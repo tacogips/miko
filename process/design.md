@@ -64,8 +64,8 @@ with Odin visibility attributes. Test the boundary from an importing package.
    optional TMPDIR and staged image paths. Lexical checks assume trusted
    directories. Keep the shared restricted argument syntax as a pure
    process argument check parameterized by length and allowed punctuation.
-   Both drivers select the existing 1–128 ASCII alphanumeric-first rule
-   with `._:-` allowed thereafter and own model selection. Use existing
+   Models use `agent.valid_model` instead, and each driver owns model
+   selection. Use existing
    `agent.dup_string` for fallible copies and construct agent errors in the
    driver. No model, error policy or request encoder in wire.
 4. Launch is transactional. Start with all ends invalid. Create two

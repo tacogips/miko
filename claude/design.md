@@ -40,8 +40,9 @@ argument vector after argv[0] (the executable path), in order:
 
 Append one pair `["--model", selected]` only when nonempty. Select
 input.model_override before config.model, otherwise leave selection to the
-CLI. Validate each supplied model as 1–128 ASCII characters matching
-`[A-Za-z0-9][A-Za-z0-9._:-]*`. Never infer a provider or downgrade flags.
+CLI. Validate each supplied model with the shared `agent.valid_model` rule
+(1–256 visible ASCII bytes, no leading `-`) and pass it byte for byte. Never
+infer a provider or downgrade flags.
 This vector defines the required executable profile for offline fixtures.
 Real CLI compatibility is unverified. Require a trusted installation with
 hooks and plugins disabled and isolated settings and cwd. Flags alone provide
@@ -94,7 +95,7 @@ Use a terminal Claude result and process status for that distinction.
   must be .Unset. One shared layout calculation (argv_layout) serves open,
   PATH and absolute-executable preflight and build_argv: Medium adds two
   entries, 16 string bytes with NULs and two pointers. Unset budgets the
-  128-byte maximum model at open, Medium the exact configured model. A CLI
+  256-byte maximum model at open, Medium the exact configured model. A CLI
   rejection is never retried without the switch; real CLI acceptance of
   --effort is unverified. Prompt checks model, nonblank UTF-8 text and
   encoded size before spawn. Reject images, schema and effort overrides
@@ -229,7 +230,7 @@ No backwards compatibility is owed to any earlier Odin port.
 2. Open preflights from lengths alone before any OS copy is allocated:
    working_dir below PATH_MAX (1024), instructions below the frame limit,
    environment storage (entries, NUL, pointers, terminator) and the argument
-   vector budgeted with the longest permitted model (128 bytes) so a later
+   vector budgeted with the longest permitted model (256 bytes) so a later
    per-turn model override cannot overflow it, total at most 128 KiB.
    Resolving `claude` validates every PATH component first (empty, relative or
    oversized components reject the whole PATH, even behind an earlier hit),

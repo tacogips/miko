@@ -73,6 +73,35 @@ work you would run yourself.
   behaviour are verified only against offline fixtures. A tool that leaves the
   process group (`setsid`) escapes the group kill.
 
+## Model strings
+
+Every driver accepts any custom model that passes `agent.valid_model`: 1 to
+256 bytes of visible ASCII (0x21 to 0x7e) with no leading `-`. The bytes reach
+the vendor program or server unchanged; no model name has a meaning in Miko.
+An empty model omits the argument or field. ACP and Pi still need an exact
+grant, and Pi needs a `vendor/name` form, split at the first slash. Gemini
+sends the model as one percent-encoded path segment and refuses `.` and `..`.
+`mise run verify:custom-models` checks this offline; no live provider or CLI
+has been tried.
+
+Behavior changes a host should know about:
+
+- Claude budgets a 256-byte model at open, so a session within 128 bytes of the
+  128 KiB argument and environment limit is now refused.
+- Cursor spells an effort inside the model name. State `Options.effort_form`:
+  `.Exact` never changes the model (needed for `composer-*`, and advised for
+  free-text models), `.Long_Suffix` writes `extra-high` and always writes
+  `medium` (needed for `gpt-5.5*`), and the default `.Suffix` is the ordinary
+  rewrite. This matters only when an effort is set.
+- The OpenAi, Anthropic, OpenRouter and CursorApi turn drivers now refuse
+  spaces, controls and non-ASCII in a model.
+- Decisions no longer infer a family from the model. State
+  `Decisions_Request.family`; only `.Perplexity` refuses image references and
+  box questions locally. The default leaves the judgement to the provider.
+- `httpturn.model_family` and `httpturn.SEGMENT_LIMIT` are removed.
+- ACP still reads `opencode` and `muse` as the profile default. Set
+  `acp.Options.literal_model` to treat them as ordinary granted models.
+
 ## ACP driver
 
 The ACP driver supports the Cursor, Kiro, OpenCode and Muse ACP profiles, and
@@ -193,10 +222,12 @@ out := agent.run_turn(cursor.driver(&opts), cfg, input, sink, cancel, allocator)
   `TMPDIR` only. There is no shell, PATH search, passthrough or inherited
   descriptor. The prompt is visible in argv. The launcher itself must enforce
   no tools and no spend, because directory checks cannot sandbox it.
-- Model selection follows the pinned Noko effort algorithm (`composer-` and
+- A model follows the shared rule under "Model strings", also after an effort
+  is applied. With an effort set, `Options.effort_form` says how to write it:
   hyphen free names are kept, `-fast` and a recognized effort suffix are
-  replaced once, `gpt-5.5` uses `extra-high`). A model or resolved name is
-  1 to 256 ASCII bytes. Other effort or tool settings are rejected up front.
+  replaced once, and `.Exact` changes nothing. A model holding anything beyond
+  letters, digits, `.`, `_` and `-` is never rewritten. Other effort or tool
+  settings are rejected up front.
 - Stream: LF framed records of at most 1 MiB, 16 MiB of stdout, 4096 records,
   JSON depth 64, 65536 nodes and 1024 keys. Deltas and snapshots are emitted as
   they arrive. Exactly one terminal `result` is required and it is staged

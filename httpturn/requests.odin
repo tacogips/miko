@@ -7,8 +7,7 @@ package httpturn
 import "core:mem"
 import "../agent"
 
-MODEL_LIMIT :: 256
-SEGMENT_LIMIT :: 128
+MODEL_LIMIT :: agent.MODEL_LIMIT
 SESSION_ID_LIMIT :: 256
 
 invalid :: proc(message: string) -> agent.Agent_Error {
@@ -78,19 +77,40 @@ validate_config :: proc(o: ^Options, config: agent.Session_Config) -> agent.Agen
 	return {}
 }
 
+// RFC 3986 unreserved bytes stay, every other byte becomes %XX.
 @(private = "file")
-model_segment_safe :: proc(m: string) -> bool {
-	if len(m) == 0 || len(m) > SEGMENT_LIMIT || m == "." || m == ".." {
-		return false
+unreserved :: proc(b: u8) -> bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~'
+}
+
+// The Gemini target with the model as one path segment, sized exactly first.
+@(private = "file")
+gemini_target :: proc(a: mem.Allocator, base, model: string) -> (string, bool) {
+	HEX := "0123456789ABCDEF"
+	HEAD :: "/models/"
+	TAIL :: ":streamGenerateContent?alt=sse"
+	n := len(base) + len(HEAD) + len(TAIL)
+	for i in 0 ..< len(model) {
+		n += 1 if unreserved(model[i]) else 3
 	}
-	for i in 0 ..< len(m) {
-		b := m[i]
-		ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
-		if !ok {
-			return false
+	buf, err := make([]u8, n, a)
+	if err != nil {
+		return "", false
+	}
+	at := copy(buf, base)
+	at += copy(buf[at:], HEAD)
+	for i in 0 ..< len(model) {
+		b := model[i]
+		if unreserved(b) {
+			buf[at] = b
+			at += 1
+		} else {
+			buf[at], buf[at + 1], buf[at + 2] = '%', HEX[b >> 4], HEX[b & 15]
+			at += 3
 		}
 	}
-	return true
+	at += copy(buf[at:], TAIL)
+	return string(buf), at == n
 }
 
 @(private = "file")
@@ -181,10 +201,10 @@ build_turn :: proc(
 	if o.vendor != .CursorApi && agent.is_blank(model) {
 		return {}, invalid("a model is required")
 	}
-	if len(model) > MODEL_LIMIT || !valid_utf8(model) {
+	if !agent.is_blank(model) && !agent.valid_model(model) {
 		return {}, invalid("model is not acceptable")
 	}
-	if o.vendor == .Gemini && !model_segment_safe(model) {
+	if o.vendor == .Gemini && (model == "." || model == "..") {
 		return {}, invalid("model is not a safe path segment")
 	}
 	web := o.web_search
@@ -355,7 +375,7 @@ build_turn :: proc(
 	}
 	ok: bool
 	if o.vendor == .Gemini {
-		built.target, ok = join_target(a, base, "/models/", model, ":streamGenerateContent?alt=sse")
+		built.target, ok = gemini_target(a, base, model)
 	} else {
 		built.target, ok = join_target(a, base, path)
 	}

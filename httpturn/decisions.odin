@@ -18,16 +18,6 @@ Dec :: struct {
 	// Parsed question criteria used while validating answers.
 }
 
-model_family :: proc(model: string) -> Model_Family {
-	if has_prefix(model, "perplexity/") || has_prefix(model, "~perplexity/") {
-		return .Perplexity
-	}
-	if has_prefix(model, "typesafe/jev-") {
-		return .TypeSafeJev
-	}
-	return .Other
-}
-
 @(private = "file")
 has_prefix :: proc(s, prefix: string) -> bool {
 	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
@@ -173,7 +163,7 @@ blob :: proc(c: ^Checker, text: string, bad: Request_Violation, perplexity_scan:
 // Validates the whole request. On failure c.viol or c.oom says why.
 @(private = "file")
 validate_decisions :: proc(c: ^Checker, req: Decisions_Request) -> bool {
-	c.family = model_family(req.model)
+	c.family = req.family
 	c.assets = req.assets
 	refs, rerr := make([]bool, len(req.assets), c.tmp)
 	if rerr != nil {
@@ -185,7 +175,7 @@ validate_decisions :: proc(c: ^Checker, req: Decisions_Request) -> bool {
 		c.viol = .MissingRequired
 		return false
 	}
-	if !utf8.valid_string(req.model) || !utf8.valid_string(req.session_id) || !utf8.valid_string(req.user) {
+	if !agent.valid_model(req.model) || req.family > .TypeSafeJev || !utf8.valid_string(req.session_id) || !utf8.valid_string(req.user) {
 		c.viol = .InvalidConfig
 		return false
 	}
@@ -376,7 +366,7 @@ validate_decisions :: proc(c: ^Checker, req: Decisions_Request) -> bool {
 				}
 			}
 		case .Box:
-			if c.family != .TypeSafeJev {
+			if c.family == .Perplexity {
 				c.viol = .UnsupportedQuestion
 				return false
 			}

@@ -13,6 +13,9 @@ Options :: struct {
  model_grant: string,
  scratch_root: string,
  handoff: ^Handoff,
+ // Set: only an empty model selects the profile default, and a model named like
+ // the profile is an ordinary model that needs its grant.
+ literal_model: bool,
 }
 
 Handoff_Status :: enum u8 { Available, Frozen, Delivered, TooLarge, Uncertain, Closed }
@@ -79,8 +82,9 @@ supported_profile :: proc(v: agent.Vendor) -> bool {
 
 // Only a profile's own sentinel denotes its default model. Antigravity has no
 // default route: every turn needs an exactly granted, explicitly selected model.
-default_model :: proc(v: agent.Vendor, model: string) -> bool {
+default_model :: proc(v: agent.Vendor, model: string, literal := false) -> bool {
  if v == .Antigravity { return false }
+ if literal { return model == "" }
  return model == "" || (v == .OpenCodeAcp && model == "opencode") || (v == .MuseAcp && model == "muse")
 }
 
@@ -138,8 +142,12 @@ validate :: proc(o: ^Options, c: agent.Session_Config, input: agent.Turn_Input) 
    return {kind = .UnsupportedCapability, message = "ACP model is not granted"}
   }
  }
- if (c.vendor == .OpenCodeAcp || c.vendor == .MuseAcp) && !default_model(c.vendor, c.model) && c.model != o.model_grant {
+ if (c.vendor == .OpenCodeAcp || c.vendor == .MuseAcp) && !default_model(c.vendor, c.model, o.literal_model) && c.model != o.model_grant {
   return {kind = .UnsupportedCapability, message = "ACP model is not granted"}
+ }
+ // After the grant, so an ungranted model keeps its own error.
+ if c.model != "" && !agent.valid_model(c.model) {
+  return {kind = .InvalidParams, message = "invalid ACP model"}
  }
  return {}
 }

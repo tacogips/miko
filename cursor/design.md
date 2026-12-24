@@ -45,8 +45,9 @@ arbitrary executable. Prompt and resume data are visible in argv.
 
 Use process path and aggregate argument limits (1024 bytes including
 path terminator, 128 KiB and 256 entries across argv and envp, counting
-terminators). Bound model and ID individually to 256 bytes, ASCII
-alphanumeric first then alphanumeric or `._-`, including after resolution.
+terminators). A model follows `agent.valid_model` (1–256 visible ASCII bytes,
+no leading `-`), including after resolution. A session ID is bounded to 256
+bytes, ASCII alphanumeric first then alphanumeric or `._-`.
 Check all additions before allocation. Reject oversize values without clipping.
 
 ## Exact request
@@ -62,18 +63,20 @@ effort_override before config.effort independently. Absent model omits
 the pair even with effort. Unset preserves the model. For explicit effort
 apply the pinned case-sensitive algorithm once.
 
-1. Preserve `composer-` prefixes and names without a hyphen.
-2. Lift one trailing `-fast`. Classify the remaining base as special only
-   for `gpt-5.5` or prefix `gpt-5.5-`.
-3. Spell None, Low, Medium, High, XHigh and Max in lowercase, using
-   `extra-high` for special XHigh. Replace one trailing `-extra-high`
-   first or one of `-none -low -medium -high -xhigh -max`.
-4. Without a recognized suffix append a hyphen and the effort except
-   for ordinary Medium. Restore the lifted suffix.
+The caller states `Options.effort_form`; no model name is recognized.
 
-Thus Medium preserves `claude-sonnet-4-fast` and changes
-`claude-sonnet-4-high-fast` to `claude-sonnet-4-medium-fast`.
-XHigh gives `gpt-5.5-extra-high` and `gpt-5.50-xhigh` respectively.
+1. Preserve the model for `.Exact`, for a name outside the session ID syntax
+   above (it is not suffix syntax) and for a name without a hyphen.
+2. Lift one trailing `-fast`.
+3. Spell None, Low, Medium, High, XHigh and Max in lowercase, using
+   `extra-high` for XHigh under `.Long_Suffix`. Replace one trailing
+   `-extra-high` first or one of `-none -low -medium -high -xhigh -max`.
+4. Without a recognized suffix append a hyphen and the effort, except for
+   Medium under `.Suffix`. Restore the lifted suffix.
+
+Thus `.Suffix` Medium preserves `name-4-fast` and changes `name-4-high-fast`
+to `name-4-medium-fast`. XHigh gives `name-extra-high` under `.Long_Suffix`
+and `name-xhigh` under `.Suffix`.
 
 ## Stream and settlement
 

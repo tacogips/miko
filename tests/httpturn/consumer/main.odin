@@ -518,13 +518,14 @@ decision_request :: proc(choices: []ht.Criterion, scores: []string, model: strin
 	return ht.Decisions_Request{model = model, state = `"a text"`, questions = qs}
 }
 
-decide_once :: proc(model, response: string, status: u16, step: int) -> (Script, ht.Decision, ht.Decisions_Error) {
+decide_once :: proc(model, response: string, status: u16, step: int, family := ht.Model_Family.Other) -> (Script, ht.Decision, ht.Decisions_Error) {
 	s := Script{status = status, response = response, step = step}
 	opts := options(.OpenRouter, "https://openrouter.ai/api", &s)
 	opts.operation = .Decisions
 	choices := []ht.Criterion{{"b", `"B"`}, {"a", `"A"`}}
 	scores := []string{`"lo"`, `"hi"`}
 	req := decision_request(choices, scores, model)
+	req.family = family
 	defer delete(req.questions)
 	d, err := ht.decide(&opts, req, agent.Cancel{requested = never_cancelled}, context.allocator)
 	return s, d, err
@@ -551,9 +552,9 @@ decisions :: proc() {
 		ht.free_decision(&d, context.allocator)
 	}
 
-	// A box question needs the jev family, so the request is invalid before a send.
+	// A caller that states the Perplexity family has no box questions.
 	{
-		s, d, err := decide_once("openai/gpt-x", DECISION_RESPONSE, 200, 0)
+		s, d, err := decide_once("openai/gpt-x", DECISION_RESPONSE, 200, 0, .Perplexity)
 		check(err.kind == .InvalidRequest && err.request == .UnsupportedQuestion, "family: %v %v", err.kind, err.request)
 		check(s.seen.sends == 0, "family: sends %d", s.seen.sends)
 		ht.free_decision(&d, context.allocator)

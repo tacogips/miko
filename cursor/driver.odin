@@ -208,7 +208,7 @@ compose :: proc(t: ^Turn, input: agent.Turn_Input, r: ^Request) -> agent.Agent_E
 	if merr != nil {
 		return {kind = .OutOfMemory}
 	}
-	model, model_ok := select_model(model_buf, c, input)
+	model, model_ok := select_model(model_buf, c, input, h.options.effort_form)
 	if !model_ok {
 		return invalid("invalid resolved cursor model")
 	}

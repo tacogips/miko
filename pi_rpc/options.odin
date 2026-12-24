@@ -18,7 +18,7 @@ TEXT_LIMIT :: 4 * 1024 * 1024 // aggregate decoded display text
 COMMAND_LIMIT :: 26 * 1024 * 1024 // every encoded command together
 ID_LIMIT :: 256 // longest peer dialog ID that is echoed back
 PATH_LIMIT :: 1024
-MODEL_LIMIT :: 256
+MODEL_LIMIT :: agent.MODEL_LIMIT
 TOOL_NAME_LIMIT :: 64
 TURN_DEFAULT_MS :: 120_000
 TURN_MAX_MS :: 86_400_000
@@ -52,32 +52,18 @@ invalid :: proc(message: string) -> agent.Agent_Error {
 	return {kind = .InvalidParams, message = message}
 }
 
-// vendor/model, one slash, ASCII alphanumerics and - _ . :, no leading dash.
+// vendor/model, split at the first slash: both parts are nonempty and the rest,
+// further slashes included, is the model. The bytes follow agent.valid_model.
 model_syntax :: proc(m: string) -> bool {
-	if len(m) == 0 || len(m) > MODEL_LIMIT || m[0] == '-' {
+	if !agent.valid_model(m) {
 		return false
 	}
-	slash := -1
 	for i in 0 ..< len(m) {
 		if m[i] == '/' {
-			slash = i
-			break
+			return i > 0 && i < len(m) - 1
 		}
 	}
-	if slash <= 0 || slash == len(m) - 1 {
-		return false
-	}
-	for i in 0 ..< len(m) {
-		if i == slash {
-			continue
-		}
-		b := m[i]
-		ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == ':'
-		if !ok {
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 in_grant :: proc(grant: []string, value: string) -> bool {

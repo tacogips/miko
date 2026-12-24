@@ -27,7 +27,7 @@ FIXED_ARGS :: [?]string{
 	"--no-session-persistence",
 }
 
-MODEL_MAX_BYTES :: 128
+MODEL_MAX_BYTES :: agent.MODEL_LIMIT
 
 // The fixed part of a tool level: the same transport switches, then the
 // permission mode. No --tools pair, so the CLI offers its own tools. The two

@@ -131,10 +131,9 @@ make_error :: proc(kind: agent.Error_Kind, code: i64, message: string, unknown :
 	return agent.Agent_Error{kind = kind, code = code, message = message, unknown_outcome = unknown, retryable = retryable}
 }
 
-// valid_model selects the shared restricted-argument syntax; model selection
-// itself stays with this driver.
+// valid_model is the shared rule for a model string.
 valid_model :: proc(s: string) -> bool {
-	return process.restricted_arg(s, 128, "._:-")
+	return agent.valid_model(s)
 }
 
 // env_fault_error maps the neutral environment verdict to Codex's errors.

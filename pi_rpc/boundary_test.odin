@@ -52,11 +52,11 @@ ids_format_and_count_digits :: proc(t: ^testing.T) {
 
 @(test)
 model_and_tool_admission_follow_the_rust_policy :: proc(t: ^testing.T) {
-	good := []string{"vendor/model", "a.b-c_d/e:f", "A/1"}
+	good := []string{"vendor/model", "a.b-c_d/e:f", "A/1", "v/m/x", "v/m;rm", "v//m"}
 	for m in good {
 		testing.expect(t, model_syntax(m))
 	}
-	bad := []string{"", "pi", "model", "/m", "v/", "v/m/x", "-v/m", "v /m", "v/m\n", "v/é", "v/m;rm", "v//m"}
+	bad := []string{"", "pi", "model", "/m", "v/", "-v/m", "v /m", "v/m\n", "v/é"}
 	for m in bad {
 		testing.expectf(t, !model_syntax(m) || m == "pi", "accepted %q", m)
 	}

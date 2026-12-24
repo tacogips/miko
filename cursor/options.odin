@@ -62,6 +62,9 @@ validate_options :: proc(o: ^Options) -> agent.Agent_Error {
 	if o.timeout_ms == 0 || o.timeout_ms > TURN_MAX_MS {
 		return invalid("cursor requires a positive bounded timeout")
 	}
+	if o.effort_form > .Exact {
+		return invalid("invalid cursor effort form")
+	}
 	return {}
 }
 
@@ -102,7 +105,7 @@ validate_config :: proc(o: ^Options, c: agent.Session_Config) -> agent.Agent_Err
 	if !process.valid_text(c.system_prompt) {
 		return invalid("invalid cursor system prompt")
 	}
-	if c.model != "" && !name_ok(c.model) {
+	if c.model != "" && !agent.valid_model(c.model) {
 		return invalid("invalid cursor model")
 	}
 	if c.vendor_session_id != "" && !name_ok(c.vendor_session_id) {
@@ -129,7 +132,7 @@ validate_input :: proc(i: agent.Turn_Input) -> agent.Agent_Error {
 	if i.effort_override > .Max {
 		return invalid("invalid cursor effort")
 	}
-	if i.model_override != "" && !name_ok(i.model_override) {
+	if i.model_override != "" && !agent.valid_model(i.model_override) {
 		return invalid("invalid cursor model")
 	}
 	if !process.valid_text(i.prompt) || blank(i.prompt) {
@@ -176,16 +179,16 @@ has_suffix :: proc(s, p: string) -> bool {
 
 // The pinned Noko algorithm, applied once, case sensitive. The result lives in
 // buf and is only returned when it satisfies the model grammar again.
-resolve_effort :: proc(buf: ^Model_Buf, model: string, effort: agent.Effort) -> (string, bool) {
+resolve_effort :: proc(buf: ^Model_Buf, model: string, effort: agent.Effort, form := Effort_Form.Suffix) -> (string, bool) {
 	keep :: proc(out: ^Model_Buf, name: string) -> (string, bool) {
-		if !name_ok(name) {
+		if !agent.valid_model(name) {
 			return "", false
 		}
 		out.n = len(name)
 		copy(out.data[:], name)
 		return string(out.data[:out.n]), true
 	}
-	if effort == .Unset || has_prefix(model, "composer-") {
+	if effort == .Unset || form == .Exact || !name_ok(model) {
 		return keep(buf, model)
 	}
 	hyphen := false
@@ -202,9 +205,9 @@ resolve_effort :: proc(buf: ^Model_Buf, model: string, effort: agent.Effort) -> 
 		base = model[:len(model) - len("-fast")]
 		fast = "-fast"
 	}
-	special := base == "gpt-5.5" || has_prefix(base, "gpt-5.5-")
+	long := form == .Long_Suffix
 	requested := effort_word(effort)
-	if effort == .XHigh && special {
+	if effort == .XHigh && long {
 		requested = "extra-high"
 	}
 	stem := ""
@@ -228,14 +231,14 @@ resolve_effort :: proc(buf: ^Model_Buf, model: string, effort: agent.Effort) -> 
 			}
 		}
 	}
-	if !found && effort == .Medium && !special {
+	if !found && effort == .Medium && !long {
 		return keep(buf, model)
 	}
 	if !found {
 		stem = base
 	}
 	total := len(stem) + 1 + len(requested) + len(fast)
-	if total > NAME_LIMIT {
+	if total > agent.MODEL_LIMIT {
 		return "", false
 	}
 	at := 0
@@ -249,13 +252,13 @@ resolve_effort :: proc(buf: ^Model_Buf, model: string, effort: agent.Effort) -> 
 
 // Model selection for one turn. Override and configured model are independent
 // of the effort override and configured effort. Empty means: omit the pair.
-select_model :: proc(buf: ^Model_Buf, c: agent.Session_Config, i: agent.Turn_Input) -> (string, bool) {
+select_model :: proc(buf: ^Model_Buf, c: agent.Session_Config, i: agent.Turn_Input, form := Effort_Form.Suffix) -> (string, bool) {
 	model := i.model_override if i.model_override != "" else c.model
 	if model == "" {
 		return "", true
 	}
 	effort := i.effort_override if i.effort_override != .Unset else c.effort
-	return resolve_effort(buf, model, effort)
+	return resolve_effort(buf, model, effort, form)
 }
 
 // --- request ----------------------------------------------------------------------

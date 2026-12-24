@@ -39,7 +39,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access"]
+depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models"]
 
 [tasks."test:consumer"]
 depends = ["builds:prepare"]
@@ -346,4 +346,26 @@ for mode in none speed; do
   python3 -I -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=120,check=True)' "$work/consumer-$mode" "$work/bin" "$work/run-$mode"
 done
 python3 -B tests/full_access/mutations.py "$work/bin" "$work"
+'''
+
+[tasks."verify:custom-models"]
+description = "Custom models: no model name in production code, the shared rule, exact delivery by every driver and mutation controls"
+depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+work="$RAVEN_RUN_DIR"
+python3 -B tests/custom_models/check_names.py .
+odin test agent -vet -debug -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/agent-tests"
+mkdir "$work/bin"
+odin build tests/custom_models/fixture -vet -out:"$work/fixture"
+for name in claude codex cursor acp pi; do
+  cp "$work/fixture" "$work/bin/$name"
+done
+for mode in none speed; do
+  odin build tests/custom_models/consumer -vet -o:"$mode" -out:"$work/consumer-$mode"
+  mkdir "$work/run-$mode"
+  python3 -I -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=120,check=True)' "$work/consumer-$mode" "$work/bin" "$work/run-$mode"
+done
+python3 -B tests/custom_models/mutations.py "$work/bin" "$work"
 '''

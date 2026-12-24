@@ -97,7 +97,7 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
    kind = .New
    if session != "" { if !config.session_reuse || !load_allowed { return {}, {kind = .UnsupportedCapability, message = "ACP load not authorized"} }; kind = .Load }
   case 2:
-   if default_model(config.vendor, config.model) { continue }
+   if default_model(config.vendor, config.model, options.literal_model) { continue }
    if config.vendor == .Antigravity {
     // Only explicit new/load evidence authorizes selection; nothing is sent otherwise.
     if e := selection_error(selection); e.kind != .None { return {}, e }

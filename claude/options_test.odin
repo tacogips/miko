@@ -1,9 +1,11 @@
 package claude
 
 import "core:mem"
+import "core:strings"
 import "core:testing"
 
 import "../agent"
+import "../process"
 
 @(test)
 options_defaults_and_rejections :: proc(t: ^testing.T) {
@@ -39,19 +41,44 @@ options_defaults_and_rejections :: proc(t: ^testing.T) {
 
 @(test)
 model_syntax :: proc(t: ^testing.T) {
-	good := [?]string{"a", "claude-3.5:x_y", "9"}
-	bad := [?]string{"", "-a", ".a", "a b", "a/b", "é", "a\x00"}
+	good := [?]string{"a", "claude-3.5:x_y", "9", ".a", "a/b"}
+	bad := [?]string{"", "-a", "a b", "é", "a\x00"}
 	for s in good {
 		testing.expectf(t, valid_model(s), "rejected %q", s)
 	}
 	for s in bad {
 		testing.expectf(t, !valid_model(s), "accepted %q", s)
 	}
-	long := make([]u8, 129)
+	long := make([]u8, 257)
 	defer delete(long)
 	for i in 0 ..< len(long) { long[i] = 'a' }
 	testing.expect(t, !valid_model(string(long)))
-	testing.expect(t, valid_model(string(long[:128])))
+	testing.expect(t, valid_model(string(long[:256])))
+}
+
+// The longest model costs "--model" NUL, 256 bytes and NUL, and two pointers.
+// Open budgets it even when no model is configured.
+@(test)
+longest_model_is_budgeted_exactly :: proc(t: ^testing.T) {
+	testing.expect_value(t, argv_storage_bytes(13, 256) - argv_storage_bytes(13, 0), 281)
+	exe := "/usr/bin/true"
+	// PATH is the only entry: terminator + "PATH=" value NUL + pointer.
+	fixed := size_of(cstring) + len("PATH") + 1 + 1 + size_of(cstring)
+	max_value := process.ARG_ENV_BYTES_LIMIT - argv_storage_bytes(len(exe), 0) - 281 - fixed
+	for over in 0 ..= 1 {
+		arena: mem.Dynamic_Arena
+		mem.dynamic_arena_init(&arena)
+		defer mem.dynamic_arena_destroy(&arena)
+		a := mem.dynamic_arena_allocator(&arena)
+		cfg := agent.default_config(.ClaudeCode)
+		cfg.executable = exe
+		cfg.working_dir = "/tmp"
+		cfg.env = []agent.Env_Entry{{"PATH", strings.repeat("a", max_value + over, context.temp_allocator)}}
+		drv := driver(nil)
+		h, err := drv.open(drv.ctx, cfg, agent.Cancel{}, a)
+		testing.expect_value(t, err.kind, agent.Error_Kind.None if over == 0 else agent.Error_Kind.InvalidParams)
+		testing.expect_value(t, h != nil, over == 0)
+	}
 }
 
 @(private = "file")

@@ -1,6 +1,5 @@
 package acp
 
-import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "../agent"
@@ -13,6 +12,27 @@ Launch :: struct {
  argv: [6]cstring,
  envp: [^]cstring,
  exe, cwd: cstring,
+}
+
+// config_string quotes a valid model for OPENCODE_CONFIG_CONTENT. '{' is written
+// as \u007b, the same JSON value, so that a reader which substitutes {env:NAME}
+// or {file:PATH} in the raw text finds nothing. Sized exactly, then written once.
+config_string :: proc(s: string, a: mem.Allocator) -> (string, bool) {
+ n := 2
+ for i in 0..<len(s) { n += 6 if s[i] == '{' else 2 if s[i] == '"' || s[i] == '\\' else 1 }
+ buf, err := make([]u8, n, a)
+ if err != nil { return "", false }
+ buf[0] = '"'
+ at := 1
+ for i in 0..<len(s) {
+  switch s[i] {
+  case '{': at += copy(buf[at:], `\u007b`)
+  case '"', '\\': buf[at], buf[at + 1] = '\\', s[i]; at += 2
+  case: buf[at] = s[i]; at += 1
+  }
+ }
+ buf[at] = '"'
+ return string(buf), at + 1 == n
 }
 
 Launch_Guard :: struct { cancel: agent.Cancel, deadline: u64 }
@@ -38,7 +58,7 @@ launch :: proc(out: ^Launch, o: ^Options, c: agent.Session_Config, input: agent.
  out.argv[0] = out.exe
  out.argv[1] = "acp"
  n := 2
- concrete := !default_model(c.vendor, c.model)
+ concrete := !default_model(c.vendor, c.model, o.literal_model)
  if c.vendor == .KiroAcp && len(c.arguments) == 2 {
   out.argv[n] = "--agent"; n += 1
   out.argv[n], _ = process.to_cstr(c.arguments[1], a); n += 1
@@ -55,9 +75,9 @@ launch :: proc(out: ^Launch, o: ^Options, c: agent.Session_Config, input: agent.
   config := `{"share":"disabled","autoupdate":false,"permission":{"*":"ask","edit":"ask","bash":"ask","webfetch":"ask"}`
   if c.access == .DangerFullAccess { config = `{"share":"disabled","autoupdate":false,"permission":{"*":"allow"}` }
   if concrete {
-   encoded, err := json.marshal(c.model, {}, a)
-   if err != nil { return {kind = .OutOfMemory} }
-   config = fmt.aprintf(`%s,"model":%s,"small_model":%s`, config, string(encoded), string(encoded), allocator = a)
+   encoded, encoded_ok := config_string(c.model, a)
+   if !encoded_ok { return {kind = .OutOfMemory} }
+   config = fmt.aprintf(`%s,"model":%s,"small_model":%s`, config, encoded, encoded, allocator = a)
   }
   config = fmt.aprintf("%s}", config, allocator = a)
   entries[3] = {"OPENCODE_CONFIG_CONTENT", config}; count = 4

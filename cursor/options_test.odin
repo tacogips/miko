@@ -33,41 +33,42 @@ effort_vectors_follow_the_pinned_algorithm :: proc(t: ^testing.T) {
 		model:  string,
 		effort: agent.Effort,
 		want:   string,
+		form:   Effort_Form,
 	}
 	rows := [?]Row{
-		{"composer-2", .High, "composer-2"},
-		{"auto", .High, "auto"},
-		{"claude-sonnet-4", .High, "claude-sonnet-4-high"},
-		{"claude-sonnet-4", .Medium, "claude-sonnet-4"},
-		{"claude-sonnet-4-fast", .Medium, "claude-sonnet-4-fast"},
-		{"claude-sonnet-4-high-fast", .Medium, "claude-sonnet-4-medium-fast"},
-		{"claude-sonnet-4-high", .Low, "claude-sonnet-4-low"},
-		{"claude-sonnet-4-max", .None, "claude-sonnet-4-none"},
-		{"claude-sonnet-4-xhigh", .Max, "claude-sonnet-4-max"},
-		{"gpt-5.5", .XHigh, "gpt-5.5-extra-high"},
-		{"gpt-5.5", .Medium, "gpt-5.5-medium"},
-		{"gpt-5.5-high", .XHigh, "gpt-5.5-extra-high"},
-		{"gpt-5.5-extra-high", .Low, "gpt-5.5-low"},
-		{"gpt-5.5-extra-high-fast", .High, "gpt-5.5-high-fast"},
-		{"gpt-5.5-fast", .XHigh, "gpt-5.5-extra-high-fast"},
-		{"gpt-5.50", .XHigh, "gpt-5.50-xhigh"},
-		{"gpt-5.50-xhigh", .XHigh, "gpt-5.50-xhigh"},
-		{"claude-sonnet-4", .XHigh, "claude-sonnet-4-xhigh"},
-		{"Claude-Sonnet-4-HIGH", .Low, "Claude-Sonnet-4-HIGH-low"},
-		{"model-fast", .Unset, "model-fast"},
-		{"fast-fast", .High, "fast-high-fast"},
-		{"x-fast", .Low, "x-low-fast"},
-		{"gpt-5.5-fast", .Medium, "gpt-5.5-medium-fast"},
-		{"gpt-5.5-xhigh", .XHigh, "gpt-5.5-extra-high"},
-		{"gpt-5.5-turbo", .XHigh, "gpt-5.5-turbo-extra-high"},
-		{"claude-sonnet-4-fast", .High, "claude-sonnet-4-high-fast"},
-		{"composer-2-fast", .High, "composer-2-fast"},
-		{"model-extra-high", .Low, "model-low"},
-		{"model-extra-high", .XHigh, "model-xhigh"},
+		{"composer-2", .High, "composer-2", .Exact},
+		{"auto", .High, "auto", .Suffix},
+		{"claude-sonnet-4", .High, "claude-sonnet-4-high", .Suffix},
+		{"claude-sonnet-4", .Medium, "claude-sonnet-4", .Suffix},
+		{"claude-sonnet-4-fast", .Medium, "claude-sonnet-4-fast", .Suffix},
+		{"claude-sonnet-4-high-fast", .Medium, "claude-sonnet-4-medium-fast", .Suffix},
+		{"claude-sonnet-4-high", .Low, "claude-sonnet-4-low", .Suffix},
+		{"claude-sonnet-4-max", .None, "claude-sonnet-4-none", .Suffix},
+		{"claude-sonnet-4-xhigh", .Max, "claude-sonnet-4-max", .Suffix},
+		{"gpt-5.5", .XHigh, "gpt-5.5-extra-high", .Long_Suffix},
+		{"gpt-5.5", .Medium, "gpt-5.5-medium", .Long_Suffix},
+		{"gpt-5.5-high", .XHigh, "gpt-5.5-extra-high", .Long_Suffix},
+		{"gpt-5.5-extra-high", .Low, "gpt-5.5-low", .Long_Suffix},
+		{"gpt-5.5-extra-high-fast", .High, "gpt-5.5-high-fast", .Long_Suffix},
+		{"gpt-5.5-fast", .XHigh, "gpt-5.5-extra-high-fast", .Long_Suffix},
+		{"gpt-5.50", .XHigh, "gpt-5.50-xhigh", .Suffix},
+		{"gpt-5.50-xhigh", .XHigh, "gpt-5.50-xhigh", .Suffix},
+		{"claude-sonnet-4", .XHigh, "claude-sonnet-4-xhigh", .Suffix},
+		{"Claude-Sonnet-4-HIGH", .Low, "Claude-Sonnet-4-HIGH-low", .Suffix},
+		{"model-fast", .Unset, "model-fast", .Suffix},
+		{"fast-fast", .High, "fast-high-fast", .Suffix},
+		{"x-fast", .Low, "x-low-fast", .Suffix},
+		{"gpt-5.5-fast", .Medium, "gpt-5.5-medium-fast", .Long_Suffix},
+		{"gpt-5.5-xhigh", .XHigh, "gpt-5.5-extra-high", .Long_Suffix},
+		{"gpt-5.5-turbo", .XHigh, "gpt-5.5-turbo-extra-high", .Long_Suffix},
+		{"claude-sonnet-4-fast", .High, "claude-sonnet-4-high-fast", .Suffix},
+		{"composer-2-fast", .High, "composer-2-fast", .Exact},
+		{"model-extra-high", .Low, "model-low", .Suffix},
+		{"model-extra-high", .XHigh, "model-xhigh", .Suffix},
 	}
 	for row in rows {
 		buf: Model_Buf
-		got, ok := resolve_effort(&buf, row.model, row.effort)
+		got, ok := resolve_effort(&buf, row.model, row.effort, row.form)
 		testing.expectf(t, ok && got == row.want, "%s %v gave %s (%v), want %s", row.model, row.effort, got, ok, row.want)
 	}
 }
@@ -141,7 +142,7 @@ admission_rejects_every_unsupported_shape :: proc(t: ^testing.T) {
 		{"prompt utf8", proc(c: ^agent.Session_Config) {c.system_prompt = "\xff"}, .InvalidParams},
 		{"model dash", proc(c: ^agent.Session_Config) {c.model = "-x"}, .InvalidParams},
 		{"model space", proc(c: ^agent.Session_Config) {c.model = "a b"}, .InvalidParams},
-		{"model colon", proc(c: ^agent.Session_Config) {c.model = "a:b"}, .InvalidParams},
+		{"model DEL", proc(c: ^agent.Session_Config) {c.model = "a\x7fb"}, .InvalidParams},
 		{"id", proc(c: ^agent.Session_Config) {c.vendor_session_id = "a/b"}, .InvalidParams},
 	}
 	for row in rows {
@@ -231,6 +232,28 @@ request_has_the_pinned_flag_order :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, prompt_length("sys", "hi"), u64(7))
 	testing.expect_value(t, prompt_length("", "hi"), u64(2))
+}
+
+@(test)
+longest_model_adds_exactly_its_bytes :: proc(t: ^testing.T) {
+	home, tmp := "/h", "/t"
+	model: [256]u8
+	for &b in model {
+		b = 'm'
+	}
+	r: Request
+	build_request(&r, "/e", "", "", "")
+	fixed: u64 = 2 * size_of(cstring)
+	for i in 0 ..< r.count {
+		fixed += u64(len(r.words[i])) + 1 + size_of(cstring)
+	}
+	fixed += u64(len("HOME=") + len(home)) + 1 + size_of(cstring)
+	fixed += u64(len("TMPDIR=") + len(tmp)) + 1 + size_of(cstring)
+	// "--model" NUL, 256 bytes and NUL, and two pointers.
+	room := process.ARG_ENV_BYTES_LIMIT - fixed - 281
+	build_request(&r, "/e", "", string(model[:]), "")
+	testing.expect(t, request_fits(r, room, home, tmp), "the exact byte limit is accepted")
+	testing.expect(t, !request_fits(r, room + 1, home, tmp), "one byte more is rejected")
 }
 
 @(test)

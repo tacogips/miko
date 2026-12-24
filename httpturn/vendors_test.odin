@@ -318,13 +318,29 @@ openai_request_is_sorted_escaped_and_model_override_wins :: proc(t: ^testing.T) 
 	testing.expect_value(t, e.fake.sends, 0)
 	finish(&out, &e)
 
-	// An unsafe Gemini model segment is refused before sending.
-	for model in ([?]string{"a/b", "a?b", "..", "a b", "m:x", "a%2fb"}) {
+	// A model that is a dot segment or breaks the shared rule is refused before sending.
+	for model in ([?]string{".", "..", "a b", "-x", "é"}) {
 		env_init(&e, .Gemini, 200, []string{})
 		cfg = env_config(&e)
 		cfg.model = model
 		out = env_run(&e, cfg, agent.Turn_Input{prompt = "x"})
 		testing.expectf(t, out.err.kind == .InvalidParams && e.fake.sends == 0, "gemini model %q", model)
+		finish(&out, &e)
+	}
+
+	// Every other model is one percent-encoded path segment.
+	for row in ([?][2]string{
+		{"a/b", "a%2Fb"},
+		{"a?b", "a%3Fb"},
+		{"m:x", "m%3Ax"},
+		{"a%2fb", "a%252fb"},
+	}) {
+		env_init(&e, .Gemini, 200, []string{})
+		cfg = env_config(&e)
+		cfg.model = row[0]
+		out = env_run(&e, cfg, agent.Turn_Input{prompt = "x"})
+		target := strings.concatenate({"https://generativelanguage.googleapis.com/v1beta/models/", row[1], ":streamGenerateContent?alt=sse"}, context.temp_allocator)
+		testing.expectf(t, e.fake.sends == 1 && e.fake.target == target, "gemini model %q: %q", row[0], e.fake.target)
 		finish(&out, &e)
 	}
 }

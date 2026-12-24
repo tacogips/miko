@@ -102,7 +102,7 @@ decisions_reject_invalid_requests_before_any_send :: proc(t: ^testing.T) {
 		want: Request_Violation,
 	}
 	cases := [?]Case {
-		{"box needs jev", proc(r: ^Decisions_Request, f: ^Fixture) {r.model = "openai/gpt-x"}, .UnsupportedQuestion},
+		{"box needs jev", proc(r: ^Decisions_Request, f: ^Fixture) {r.family, r.model = .Perplexity, "openai/gpt-x"}, .UnsupportedQuestion},
 		{"blank model", proc(r: ^Decisions_Request, f: ^Fixture) {r.model = "  "}, .MissingRequired},
 		{"invalid utf8 model", proc(r: ^Decisions_Request, f: ^Fixture) {r.model = "m\xff"}, .InvalidConfig},
 		{"no questions", proc(r: ^Decisions_Request, f: ^Fixture) {r.questions = nil}, .MissingRequired},
@@ -122,12 +122,12 @@ decisions_reject_invalid_requests_before_any_send :: proc(t: ^testing.T) {
 		{"unreferenced asset", proc(r: ^Decisions_Request, f: ^Fixture) {f.assets = {{"img", "png", "QUJD"}}; r.assets = f.assets[:]}, .InvalidAsset},
 		{"bad asset format", proc(r: ^Decisions_Request, f: ^Fixture) {f.assets = {{"img", "gif", "QUJD"}}; r.state, r.assets = `"img"`, f.assets[:]}, .InvalidAsset},
 		{"bad asset data", proc(r: ^Decisions_Request, f: ^Fixture) {f.assets = {{"img", "png", "QU"}}; r.state, r.assets = `"img"`, f.assets[:]}, .InvalidAsset},
-		{"perplexity image", proc(r: ^Decisions_Request, f: ^Fixture) {r.model, f.qs[1].instructions = "perplexity/sonar", `{"type":"image_url"}`}, .InvalidReference},
+		{"perplexity image", proc(r: ^Decisions_Request, f: ^Fixture) {r.family, r.model, f.qs[1].instructions = .Perplexity, "perplexity/sonar", `{"type":"image_url"}`}, .InvalidReference},
 		{"array image without url", proc(r: ^Decisions_Request, f: ^Fixture) {r.state = `[{"type":"image_url","image_url":{"other":1}}]`}, .InvalidState},
 		{"array image null url", proc(r: ^Decisions_Request, f: ^Fixture) {r.state = `[{"type":"image_url","image_url":{"url":null}}]`}, .InvalidState},
 		{"array image not an object", proc(r: ^Decisions_Request, f: ^Fixture) {r.state = `[{"type":"image_url","image_url":[1]}]`}, .InvalidState},
 		{"array image missing", proc(r: ^Decisions_Request, f: ^Fixture) {r.state = `[{"type":"image_url","other":1}]`}, .InvalidState},
-		{"perplexity array image", proc(r: ^Decisions_Request, f: ^Fixture) {r.model, r.state = "perplexity/sonar", `[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]`}, .InvalidReference},
+		{"perplexity array image", proc(r: ^Decisions_Request, f: ^Fixture) {r.family, r.model, r.state = .Perplexity, "perplexity/sonar", `[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]`}, .InvalidReference},
 		{"bad provider json", proc(r: ^Decisions_Request, f: ^Fixture) {r.provider = `{`}, .InvalidConfig},
 	}
 	for c in cases {
@@ -412,10 +412,6 @@ decision_model_aliases_match_exact_dated_and_latest_versions :: proc(t: ^testing
 	for p in no {
 		testing.expectf(t, !model_matches(p[0], p[1]), "%s !~ %s", p[0], p[1])
 	}
-	testing.expect_value(t, model_family("perplexity/sonar"), Model_Family.Perplexity)
-	testing.expect_value(t, model_family("~perplexity/sonar"), Model_Family.Perplexity)
-	testing.expect_value(t, model_family("typesafe/jev-v1"), Model_Family.TypeSafeJev)
-	testing.expect_value(t, model_family("openai/x"), Model_Family.Other)
 }
 
 @(test)

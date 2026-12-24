@@ -56,3 +56,9 @@ driver owns its vendor mapping and its own refusal. `process` and `wire` know
 nothing about them. No package or import edge was added. `mise run
 verify:full-access` builds a consumer of all five CLI drivers against one
 offline fixture and runs mutation controls on a copy of the sources.
+
+The model string rule (`agent.valid_model`, `agent.MODEL_LIMIT`) lives in
+`agent`, which every driver already imports; `httpturn` still does not import
+`process`. No package or import edge was added. `mise run verify:custom-models`
+rejects a model name or a model comparison in production code, delivers custom
+models through every driver and runs mutation controls on a copy.

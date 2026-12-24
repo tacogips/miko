@@ -37,6 +37,7 @@ Decisions_Request :: struct {
 	assets:          []Asset,
 	provider, trace: string, // JSON text, empty when absent
 	session_id, user: string,
+	family:          Model_Family, // stated by the caller; .Other checks nothing locally
 }
 
 Model_Family :: enum u8 {

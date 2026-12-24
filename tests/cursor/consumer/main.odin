@@ -364,6 +364,8 @@ main :: proc() {
 		}, edit_input = proc(i: ^a.Turn_Input) {
 			i.model_override = "gpt-5.5"
 			i.effort_override = .XHigh
+		}, edit_options = proc(o: ^cursor.Options) {
+			o.effort_form = .Long_Suffix
 		}})
 		ok_turn(r)
 		expect(strings.has_prefix(launch_text(r), expected_args("--model", "gpt-5.5-extra-high", "--", "hello")), "overrides select independently")

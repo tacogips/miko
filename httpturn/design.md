@@ -68,7 +68,8 @@ errors in diagnostics. Real HTTP and loopback integration belong to Noko.
 
 Validate protocol, policy and supported inputs before dispatch. Select
 nonempty turn override before session model. Require a nonblank model
-except for Cursor. Validate UTF-8, escape every string, sort object keys
+except for Cursor. A nonblank model follows `agent.valid_model` and is sent
+byte for byte. Validate UTF-8, escape every string, sort object keys
 and validate embedded structures before serialization. Accept only inline
 validated images where supported. Reject local paths, unsupported schemas
 and tools rather than silently changing requests.
@@ -78,7 +79,7 @@ and tools rather than silently changing requests.
 | CursorApi `api.cursor.com/v0/agents` | `prompt.text`, optional model, repos with URL and optional startingRef, presence-aware workOnCurrentBranch and autoCreatePr. No images, search or reuse | One complete JSON object within 65,536 bytes. Emit one snapshot from result or nonempty id, status, latestRunId and url fields in that order. Return id when present and end_turn. No usage |
 | OpenAi `api.openai.com/v1/responses` | Stream user input_text and input_image data URLs, instructions, previous_response_id and optional web_search. Cap each encoded image at 20 MiB | Match response.output_text.delta and reasoning deltas separately. Capture response.id. Require response.completed or response.incomplete with consistent status when supplied. Fail on response.failed or error |
 | Anthropic `api.anthropic.com/v1/messages` | Stream user text and base64 image blocks, system, max_tokens 4096, version 2023-06-01 and optional web_search_20250305 | Capture message.id, text_delta and thinking_delta. Require message_delta stop_reason. Allow one following message_stop as framing |
-| Gemini `generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse` | One safe model segment, user contents with text and inlineData parts, systemInstruction and optional google_search | Read candidate zero in part order, separating thought from text. Require its finishReason |
+| Gemini `generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse` | The model percent-encoded as one path segment (`.` and `..` refused), user contents with text and inlineData parts, systemInstruction and optional google_search | Read candidate zero in part order, separating thought from text. Require its finishReason |
 | OpenRouter `openrouter.ai/api/v1/chat/completions` | Stream system then user messages with text and image_url, stream_options.include_usage and usage.include true, optional web plugin | Read choice zero delta.content and delta.reasoning. Require finish_reason. Permit a final usage-only frame before optional `[DONE]` |
 
 Map completed, end_turn, stop_sequence, STOP and stop to `end_turn` within
@@ -110,15 +111,16 @@ cost must be finite and nonnegative. Emit merged snapshots in wire order.
 Expose a separate typed `decide(options, request, cancel, allocator)` and
 `free_decision` for OpenRouter POST `/api/alpha/decisions` with its own
 explicit grant and the same single-send controls. Require HTTP 200 and
-one complete bounded JSON result. TypeSafe Jev is a supported model family
-here. Never infer a decision from chat prose or treat a schema as a prompt.
+one complete bounded JSON result. The caller states the model family in
+`Decisions_Request.family`; it is never inferred from the model. Never infer a decision from chat prose or treat a schema as a prompt.
 
 Validate model, nonempty state, unique question keys of 1–64 ASCII letters,
 digits, underscores or hyphens, referenced PNG/JPEG assets, Perplexity
 reference restrictions and nested JSON depth 64. Bound provider data at
 1 MiB, request at 32 MiB and response at 8 MiB. Require noul instructions
 or paired criteria, at least two choice criteria, nonempty score criteria
-and box instructions only for `typesafe/jev-`. Preserve structural JSON.
+and box instructions. The Perplexity family refuses box questions and image
+references. Preserve structural JSON.
 Match exact model or pinned dated and latest-version aliases, exact answer
 keys and variants. Check finite probabilities and confidence in [0,1],
 distribution sum tolerance `0.005*n + 0.000001`, choice membership, score

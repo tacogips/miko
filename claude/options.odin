@@ -99,10 +99,9 @@ make_error :: proc(kind: agent.Error_Kind, code: i64, message: string, unknown :
 	return agent.Agent_Error{kind = kind, code = code, message = message, unknown_outcome = unknown, retryable = retryable}
 }
 
-// valid_model selects the shared restricted-argument syntax; the model catalog
-// and the choice of what is allowed stay with this driver.
+// valid_model is the shared rule for a model string.
 valid_model :: proc(s: string) -> bool {
-	return process.restricted_arg(s, MODEL_MAX_BYTES, "._:-")
+	return agent.valid_model(s)
 }
 
 cancel_requested :: proc(c: agent.Cancel) -> bool {
