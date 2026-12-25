@@ -6,6 +6,10 @@ from pathlib import Path
 from shutil import copyfile
 from subprocess import run
 from tempfile import TemporaryDirectory
+import sys
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / ".raven"
@@ -43,10 +47,10 @@ with TemporaryDirectory(dir=BUILD, prefix="isolated-httpturn.") as tmp:
         run(["odin", *args], cwd=work, check=True, timeout=300)
 
     only_allowed()
-    for opt in ("none", "speed"):
+    for opt in check_modes.modes():
         odin("build", "tests/httpturn/consumer", "-vet", f"-o:{opt}", f"-out:{out / ('consumer-' + opt)}")
         run([str(out / ("consumer-" + opt))], cwd=work, check=True, timeout=60)
-    for opt in (["-debug", "-o:none"], ["-o:speed"]):
+    for opt in check_modes.select(["-debug", "-o:none"], ["-o:speed"]):
         odin("test", "httpturn", "-vet", *opt, "-define:ODIN_TEST_THREADS=1",
              "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{out / 'native'}")
     only_allowed()

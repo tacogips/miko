@@ -3,6 +3,10 @@ from pathlib import Path
 from shutil import copyfile
 from subprocess import run
 from tempfile import TemporaryDirectory
+import sys
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / ".raven"
@@ -41,7 +45,7 @@ def check(provider, sibling):
         run([str(work / "probe")], cwd=work, check=True, timeout=10)
         odin("build", f"{provider}/tests/fixture", "-vet", f"-out:.raven/{provider}-fixture")
         odin("build", f"{provider}/replay", "-vet", "-vet-packages:main", "-out:.raven/replay")
-        for opt in (["-debug", "-o:none"], ["-o:speed"]):
+        for opt in check_modes.select(["-debug", "-o:none"], ["-o:speed"]):
             odin("test", provider, "-vet", *opt, "-define:ODIN_TEST_THREADS=1",
                  "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:.raven/native")
         absent()

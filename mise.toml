@@ -46,13 +46,14 @@ depends = ["builds:prepare"]
 run = '''
 set -eu
 mkdir -p .raven
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py modes)
+for mode in $modes; do
   odin build tests/stream -vet -o:"$mode" -out:".raven/stream-$mode"
   ".raven/stream-$mode"
   odin build tests/consumer -vet -o:"$mode" -out:".raven/catalog-$mode"
   ".raven/catalog-$mode" >".raven/catalog-$mode.tsv"
 done
-cmp .raven/catalog-none.tsv .raven/catalog-speed.tsv
+for mode in $modes; do cmp .raven/catalog-none.tsv ".raven/catalog-$mode.tsv"; done
 '''
 
 [tasks."verify:saturation"]
@@ -64,7 +65,7 @@ depends = ["builds:prepare"]
 run = [
   "mkdir -p .raven",
   "odin test agent -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-debug",
-  "odin test agent -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-speed",
+  'extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do odin test agent -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-$mode || exit 1; done',
 ]
 
 [tasks."test:process"]
@@ -76,7 +77,8 @@ mkdir -p .raven
 work="$RAVEN_RUN_DIR"
 mkdir "$work/ok" "$work/ignore_term" "$work/effort_medium"
 odin build claude/tests/fixture -vet -out:"$work/claude-fixture"
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py modes)
+for mode in $modes; do
   odin test claude -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/claude-tests"
   odin build tests/process -vet -o:"$mode" -out:"$work/consumer"
   python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/claude-fixture" "$work/ok" "$work/ignore_term" "$work/effort_medium"
@@ -151,7 +153,8 @@ set -eu
 mkdir -p .raven
 work="$RAVEN_RUN_DIR"
 odin build codex/tests/fixture -vet -out:"$work/codex-fixture"
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py modes)
+for mode in $modes; do
   odin test codex -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/native"
   odin build codex/tests/consumer -vet -o:"$mode" -out:"$work/peer-consumer-$mode"
   mkdir "$work/peer-$mode"
@@ -186,8 +189,9 @@ run = '''
 set -eu
 mkdir -p .raven
 work="$RAVEN_RUN_DIR"
+modes=$(python3 -B scripts/check_modes.py modes)
 for pkg in process wire; do
-  for opt in none speed; do
+  for opt in $modes; do
     odin test "$pkg" -vet -o:"$opt" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/$pkg-$opt"
   done
 done
@@ -240,7 +244,8 @@ test -s "$RAVEN_RUN_DIR/refusal_run.itf.json"
 python3 acp/tests/replay_mutations.py "$RAVEN_RUN_DIR/acp-replay" "$RAVEN_RUN_DIR"
 RAVEN_RUNNER=acp/replay .raven/raven quint test acp/exposure.qnt safe 100 30 12345
 odin build acp/tests/fixture -vet -out:"$RAVEN_RUN_DIR/acp-fixture"
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py modes)
+for mode in $modes; do
   odin build acp/tests/consumer -vet -o:"$mode" -out:"$RAVEN_RUN_DIR/acp-consumer-$mode"
   mkdir "$RAVEN_RUN_DIR/consumer-$mode"
   "$RAVEN_RUN_DIR/acp-consumer-$mode" "$RAVEN_RUN_DIR/acp-fixture" "$RAVEN_RUN_DIR/consumer-$mode"
@@ -264,7 +269,8 @@ done
 python3 pi_rpc/tests/replay_mutations.py "$RAVEN_RUN_DIR/pi-rpc-replay" "$RAVEN_RUN_DIR"
 RAVEN_RUNNER=pi_rpc/replay .raven/raven quint test pi_rpc/recovery.qnt safe 100 30 12345
 odin build pi_rpc/tests/fixture -vet -out:"$RAVEN_RUN_DIR/pi-rpc-fixture"
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py modes)
+for mode in $modes; do
   odin build pi_rpc/tests/consumer -vet -o:"$mode" -out:"$RAVEN_RUN_DIR/pi-rpc-consumer-$mode"
   mkdir "$RAVEN_RUN_DIR/consumer-$mode"
   "$RAVEN_RUN_DIR/pi-rpc-consumer-$mode" "$RAVEN_RUN_DIR/pi-rpc-fixture" "$RAVEN_RUN_DIR/consumer-$mode"
@@ -282,7 +288,11 @@ work="$RAVEN_RUN_DIR"
 if grep -nE '\b(sorry|admit)\b' cursor/proofs/Cursor.lean; then exit 1; fi
 .raven/raven quint check cursor/driver.qnt
 odin test cursor -vet -debug -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/cursor-debug"
-odin test cursor -vet -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/cursor-speed"
+modes=$(python3 -B scripts/check_modes.py select debug speed)
+extra=$(python3 -B scripts/check_modes.py extra)
+for mode in $extra; do
+  odin test cursor -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/cursor-$mode"
+done
 odin build cursor/replay -vet -vet-packages:main -out:"$work/cursor-replay"
 quint test cursor/driver.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$work/{test}.itf.json"
 set -- "$work"/*_run.itf.json
@@ -293,8 +303,8 @@ RAVEN_RUNNER=cursor/replay .raven/raven quint test cursor/driver.qnt safe 100 60
 quint run cursor/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 odin build tests/cursor/fixture -vet -out:"$work/cursor-fixture"
 odin build tests/cursor/consumer -vet -debug -out:"$work/cursor-consumer-debug"
-odin build tests/cursor/consumer -vet -o:speed -out:"$work/cursor-consumer-speed"
-for mode in debug speed; do
+for mode in $extra; do odin build tests/cursor/consumer -vet -o:"$mode" -out:"$work/cursor-consumer-$mode"; done
+for mode in $modes; do
   mkdir "$work/consumer-$mode"
   python -I -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=300,check=True)' "$work/cursor-consumer-$mode" "$work/cursor-fixture" "$work/consumer-$mode"
 done
@@ -308,7 +318,10 @@ set -eu
 .raven/raven lean prove httpturn/proofs/Settlement.lean
 .raven/raven quint check httpturn/settlement.qnt
 odin test httpturn -vet -debug -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$RAVEN_RUN_DIR/httpturn-debug"
-odin test httpturn -vet -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$RAVEN_RUN_DIR/httpturn-speed"
+extra=$(python3 -B scripts/check_modes.py extra)
+for mode in $extra; do
+  odin test httpturn -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$RAVEN_RUN_DIR/httpturn-$mode"
+done
 odin build httpturn/replay -vet -out:"$RAVEN_RUN_DIR/httpturn-replay"
 quint test httpturn/settlement.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$RAVEN_RUN_DIR/{test}.itf.json"
 for trace in success status redirect admission missing empty duplicate trailer_duplicate late_content late_usage provider provider_unsent transport_clean transport_wrote stop_after_evidence expire revoke sink protocol second_send bad_frame absorb_success absorb_failure; do
@@ -318,7 +331,8 @@ done
 "$RAVEN_RUN_DIR/httpturn-replay" tests/httpturn/stop_after_evidence.itf.json
 python3 httpturn/tests/replay_mutations.py "$RAVEN_RUN_DIR/httpturn-replay" "$RAVEN_RUN_DIR"
 RAVEN_RUNNER=httpturn/replay .raven/raven quint test httpturn/settlement.qnt safe 100 30 12345
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py modes)
+for mode in $modes; do
   odin build tests/httpturn/consumer -vet -o:"$mode" -out:"$RAVEN_RUN_DIR/httpturn-consumer-$mode"
   "$RAVEN_RUN_DIR/httpturn-consumer-$mode"
 done
@@ -340,7 +354,8 @@ odin build tests/full_access/fixture -vet -out:"$work/fixture"
 for name in claude codex cursor acp pi; do
   cp "$work/fixture" "$work/bin/$name"
 done
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py modes)
+for mode in $modes; do
   odin build tests/full_access/consumer -vet -o:"$mode" -out:"$work/consumer-$mode"
   mkdir "$work/run-$mode"
   python3 -I -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=120,check=True)' "$work/consumer-$mode" "$work/bin" "$work/run-$mode"
@@ -362,10 +377,16 @@ odin build tests/custom_models/fixture -vet -out:"$work/fixture"
 for name in claude codex cursor acp pi; do
   cp "$work/fixture" "$work/bin/$name"
 done
-for mode in none speed; do
+modes=$(python3 -B scripts/check_modes.py modes)
+for mode in $modes; do
   odin build tests/custom_models/consumer -vet -o:"$mode" -out:"$work/consumer-$mode"
   mkdir "$work/run-$mode"
   python3 -I -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=120,check=True)' "$work/consumer-$mode" "$work/bin" "$work/run-$mode"
 done
 python3 -B tests/custom_models/mutations.py "$work/bin" "$work"
 '''
+
+[tasks."test:release"]
+description = "Run the whole suite as the release check: unoptimized and -o:speed builds"
+env = { ODIN_CHECK_RELEASE = "1" }
+run = "mise run test"
