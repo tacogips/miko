@@ -27,10 +27,11 @@ catalog change, ACP transport, model discovery or paid API.
 Open validates configuration without spawning. Prompt admits exactly one
 first attempt per handle and completes validation before launch. Fail closed
 on nil options, wrong vendor or protocol (only 1.0), invalid enums, malformed
-UTF-8, NUL, blank prompt, images, schema, arguments, env, extra_env,
+UTF-8, NUL, blank prompt, schema, arguments, env, extra_env,
 endpoint, provider or key settings, web search, permissions beyond None or
 policy beyond NoTools. No automatic persistence (`session_reuse` must be
-false). Accept an explicit opaque vendor_session_id for resume.
+false). Accept an explicit opaque vendor_session_id for resume. The image
+query returns `.No` because the CLI has no documented attachment option.
 
 Require exact path matches with host authorization, clean absolute paths,
 a regular executable and distinct searchable private work, home and temp
@@ -83,7 +84,9 @@ and `name-xhigh` under `.Suffix`.
 Frame stdout by LF across arbitrary reads, accepting CRLF and a complete
 final object at EOF. Ignore empty lines. Limit raw stdout to 16 MiB,
 each line to 1 MiB before LF and nonempty records to 4096 to bound retained
-progress. Apply wire limits of depth 64, 65536 nodes and 1024 keys.
+progress. Check cancellation and the deadline before each read of at most
+64 KiB and after each nonempty record. Apply wire limits of depth 64,
+65536 nodes and 1024 keys.
 Reject malformed, duplicate-key, truncated, non-object, ill-typed,
 conflicting or unsupported records. Validate the whole record before
 emission. Ignore unrelated metadata on recognized shapes.

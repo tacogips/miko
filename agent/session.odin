@@ -462,13 +462,27 @@ validate_request :: proc(d: Driver, config: Session_Config, input: Turn_Input) -
 	if is_blank(input.prompt) && len(input.images) == 0 {
 		return {kind = .InvalidParams, message = "turn needs a prompt or an image"}
 	}
-	for img in input.images {
-		if is_blank(img.mime_type) || (is_blank(img.data_base64) && is_blank(img.local_path)) {
-			return {kind = .InvalidParams, message = "image needs a MIME type and data or a path"}
-		}
-	}
 	if d.open == nil || d.prompt == nil || d.close == nil {
 		return {kind = .InvalidParams, message = "driver needs open, prompt and close"}
+	}
+	if len(input.images) != 0 && d.images != nil {
+		support := image_support(d, config)
+		if support.answer == .No {
+			return {kind = .UnsupportedCapability, message = support.reason}
+		}
+		if e := check_images(input.images, support.limits, config.working_dir); e.kind != .None {
+			return e
+		}
+		if d.image_request_check != nil {
+			return d.image_request_check(d.ctx, config, input)
+		}
+	}
+	if d.images == nil {
+		for img in input.images {
+			if is_blank(img.mime_type) || (is_blank(img.data_base64) && is_blank(img.local_path)) {
+				return {kind = .InvalidParams, message = "image needs a MIME type and data or a path"}
+			}
+		}
 	}
 	return {}
 }

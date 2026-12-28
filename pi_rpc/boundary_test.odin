@@ -189,7 +189,7 @@ input_rejects_everything_but_text :: proc(t: ^testing.T) {
 	testing.expect_value(t, validate_input({prompt = "hello", model_override = "m"}).kind, agent.Error_Kind.UnsupportedCapability)
 	testing.expect_value(t, validate_input({prompt = "hello", output_schema_json = "{}"}).kind, agent.Error_Kind.UnsupportedCapability)
 	testing.expect_value(t, validate_input({prompt = "hello", effort_override = .High}).kind, agent.Error_Kind.UnsupportedCapability)
-	testing.expect_value(t, validate_input({prompt = "hello", images = {{mime_type = "image/png", data_base64 = "AA"}}}).kind, agent.Error_Kind.UnsupportedCapability)
+	testing.expect_value(t, validate_input({prompt = "hello", images = {{mime_type = "image/png", data_base64 = "AA"}}}).kind, agent.Error_Kind.InvalidParams)
 	testing.expect_value(t, validate_input({prompt = "bad\xff"}).kind, agent.Error_Kind.InvalidParams)
 	big, _ := make([]u8, PROMPT_LIMIT + 1)
 	defer delete(big)
@@ -362,4 +362,15 @@ oversized_display_and_late_events_are_rejected :: proc(t: ^testing.T) {
 	err = feed(&f.turn, transmute([]u8)late)
 	testing.expect_value(t, err.message, "pi RPC output after settlement")
 	testing.expect_value(t, f.got.events, 0)
+}
+
+@(test)
+image_command_size_and_allocation :: proc(t: ^testing.T) {
+	images := [1]agent.Image_Input{{mime_type = "image/png", data_base64 = "QUJD"}}
+	_, failed := encode_command(.Prompt, 2, "hi", mem.Allocator{procedure = refuse_all}, images[:])
+	testing.expect(t, !failed)
+	frame, ok := encode_command(.Prompt, 2, "hi", context.allocator, images[:])
+	defer delete(frame)
+	testing.expect(t, ok && string(frame) == `{"type":"prompt","id":"noko-2","message":"hi","images":[{"type":"image","data":"QUJD","mimeType":"image/png"}]}` + "\n")
+	testing.expect_value(t, len(frame), command_size(.Prompt, 2, "hi", images[:]))
 }

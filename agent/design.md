@@ -96,6 +96,8 @@ Driver :: struct {
     prompt: Prompt_Proc,
     close: Close_Proc,
     wait: Wait_Proc,
+    image_request_check: Image_Request_Check_Proc,
+    images: Images_Proc,
 }
 Outcome :: struct { result: Turn_Result, err, close_error: Agent_Error, attempts: u32 }
 run_turn :: proc(driver: Driver, config: Session_Config, input: Turn_Input,
@@ -149,7 +151,11 @@ The enum order is the wire catalog order. Empty cells below mean absent and map 
 * `access` is the only authority to run tools. Its zero value `.Locked` (`no-tools`) is the earlier behaviour: identical argv and wire output, and every permission request denied. A level above `.Locked` is stated by the caller, never chosen by Miko. A driver expresses it with the vendor's own switches or returns `.UnsupportedCapability` before anything is launched; it never substitutes another level. A value above `.DangerFullAccess` is `.InvalidParams`.
 * `agent/tools.odin` accounts tool activity in a bounded ledger keyed by tool ID (4096 IDs, 4096 denials, 256-byte IDs), proved in `agent/proofs/Tools.lean` and checked exhaustively by `agent/tools_test.odin`. Tools are reported as `.Warning` events with fixed text such as `tool started: execute`; no name, argument, output or path reaches an event or error. `describe_config` shows `access=` only above `.Locked`.
 * A turn that fails or is cancelled after a tool started has `unknown_outcome` true and `retryable` false, whether the driver or the core ended it.
-* A fresh call has empty vendor session ID and reuse off. Explicit resume or persistence must be honored or rejected by the provider. Core never silently resumes or replays history. Turn model and effort overrides win for that turn only. `.Unset` inherits, `.None` explicitly disables effort. Forward schema JSON unchanged. Require a nonblank prompt or at least one image. Each image needs a MIME type and at least one of base64 or local path. Preserve both when supplied, in input order. Drivers reject unusable inputs explicitly.
+* A fresh call has empty vendor session ID and reuse off. Explicit resume or persistence must be honored or rejected by the provider. Core never silently resumes or replays history. Turn model and effort overrides win for that turn only. `.Unset` inherits, `.None` explicitly disables effort. Forward schema JSON unchanged. Require a nonblank prompt or at least one image. Each image needs a MIME type and at least one of base64 or local path. Preserve input order. When a driver supplies an image hook, `image_support`
+returns its answer and limits without opening a session. `run_turn` refuses
+`.No` and applies the shared `check_images` before open. `.Unknown` lets the
+driver negotiate support. An optional request check covers framing shared
+with text. Drivers check input again for direct prompt callers.
 
 ### Session and stream invariants
 

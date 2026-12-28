@@ -30,5 +30,10 @@ Options :: struct {
 // driver binds a synchronous agent.Driver to options. options must outlive
 // the session and stay unchanged until close returns.
 driver :: proc(options: ^Options) -> agent.Driver {
-	return {ctx = rawptr(options), open = open_session, prompt = prompt_turn, close = close_session}
+	return {ctx = rawptr(options), open = open_session, prompt = prompt_turn, close = close_session, images = image_support}
+}
+
+@(private)
+image_support :: proc(_: rawptr, _: agent.Session_Config) -> agent.Image_Support {
+ return {answer = .No, reason = IMAGE_REFUSAL}
 }

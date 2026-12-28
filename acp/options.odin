@@ -2,6 +2,7 @@ package acp
 
 import "core:mem"
 import "core:strings"
+import "core:sync"
 import "../agent"
 import "../process"
 
@@ -16,6 +17,8 @@ Options :: struct {
  // Set: only an empty model selects the profile default, and a model named like
  // the profile is an ordinary model that needs its grant.
  literal_model: bool,
+ // lifetime: caller owns this slot for the lifetime of these options.
+ image_seen: ^agent.Image_Answer,
 }
 
 Handoff_Status :: enum u8 { Available, Frozen, Delivered, TooLarge, Uncertain, Closed }
@@ -119,7 +122,7 @@ validate :: proc(o: ^Options, c: agent.Session_Config, input: agent.Turn_Input) 
  if c.access == .ReadOnly || c.access == .WorkspaceWrite {
   return {kind = .UnsupportedCapability, message = "ACP cannot confine an agent to this access level"}
  }
- if len(input.images) != 0 || input.output_schema_json != "" || input.effort_override != .Unset || c.effort != .Unset || c.permissions != .None || c.tool_policy != .NoTools || c.web_search || c.system_prompt != "" || c.base_url != "" || c.provider_name != "" || c.api_key_env != "" {
+ if input.output_schema_json != "" || input.effort_override != .Unset || c.effort != .Unset || c.permissions != .None || c.tool_policy != .NoTools || c.web_search || c.system_prompt != "" || c.base_url != "" || c.provider_name != "" || c.api_key_env != "" {
   return {kind = .UnsupportedCapability, message = "unsupported ACP configuration"}
  }
  if len(c.env) != 0 || len(c.extra_env) != 0 {
@@ -149,7 +152,25 @@ validate :: proc(o: ^Options, c: agent.Session_Config, input: agent.Turn_Input) 
  if c.model != "" && !agent.valid_model(c.model) {
   return {kind = .InvalidParams, message = "invalid ACP model"}
  }
- return {}
+ return agent.check_images(input.images, agent.default_image_limits(), c.working_dir)
+}
+
+IMAGE_REFUSAL :: "ACP agent does not accept images"
+
+@(private)
+image_support :: proc(ctx: rawptr, _: agent.Session_Config) -> agent.Image_Support {
+ o := (^Options)(ctx)
+ answer := agent.Image_Answer.Unknown
+ if o != nil && o.image_seen != nil {
+  answer = agent.Image_Answer(sync.atomic_load_explicit((^u8)(o.image_seen), .Acquire))
+ }
+ support := agent.Image_Support{answer = answer, limits = agent.default_image_limits()}
+ switch answer {
+ case .Unknown: support.reason = "the ACP agent states image support when it starts"
+ case .No: support.reason = IMAGE_REFUSAL
+ case .Yes:
+ }
+ return support
 }
 
 HANDOFF_LIMIT :: 64 * 1024

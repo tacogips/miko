@@ -1111,7 +1111,15 @@ read_once :: proc(h: ^Handle, buf: []u8) -> (more: bool) {
 	n, status, e := process.read_some(&h.child, buf)
 	switch status {
 	case .Progress:
-		feed(h, buf[:n])
+		chunk := buf[:n]
+		if h.elide.key != "" {
+			chunk = wire.elide(&h.elide, chunk)
+			if h.elide.dropped > agent.IMAGE_ECHO_LIMIT {
+				fault(h, .Protocol, P_SESSION_LIMIT)
+				return false
+			}
+		}
+		feed(h, chunk)
 		return h.core.phase != .Stopped
 	case .Eof:
 		h.eof = true
@@ -1169,14 +1177,14 @@ write_once :: proc(h: ^Handle) {
 	if process.stdin_open(&h.child) && h.out_off >= h.outbox.n {
 		wb_clear(&h.outbox)
 		h.out_off = 0
-	} else if h.out_off >= OUTBOX_COMPACT {
+	} else if h.out_off >= OUTBOX_COMPACT && h.out_off >= h.outbox.n - h.out_off {
 		compact_outbox(h)
 	}
 }
 
 // compact_outbox drops the already written prefix of a partly drained outbox,
-// so a slow reader plus sustained server requests cannot grow the buffer past
-// the unsent bound. Marks keep pointing at the same bytes; only the front mark
+// keeping the used length at most twice the unsent rest plus 64 KiB after writes.
+// Marks keep pointing at the same bytes. Only the front mark
 // can start before the offset and it has already latched.
 compact_outbox :: proc(h: ^Handle) {
 	off := h.out_off

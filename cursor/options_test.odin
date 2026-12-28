@@ -273,3 +273,11 @@ aggregate_request_limits_are_exact :: proc(t: ^testing.T) {
 	testing.expect(t, request_fits(r, 0, home, tmp), "an empty prompt fits")
 	testing.expect(t, !request_fits(r, max(u64), home, tmp), "the u64 maximum cannot wrap")
 }
+
+@(test)
+image_refusal_message :: proc(t: ^testing.T) {
+	input := agent.Turn_Input{prompt = "hi", images = {{mime_type = "image/png", data_base64 = "QUJD"}}}
+	testing.expect_value(t, validate_input(input).message, "the Cursor CLI has no documented way to attach an image")
+	testing.expect_value(t, agent.image_support(driver(nil), {}).answer, agent.Image_Answer.No)
+	testing.expect_value(t, validate_input({prompt = "hi", output_schema_json = "{}"}).message, "unsupported cursor prompt options")
+}

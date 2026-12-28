@@ -39,7 +39,7 @@ run = [
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models"]
+depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input"]
 
 [tasks."test:consumer"]
 depends = ["builds:prepare"]
@@ -385,6 +385,12 @@ for mode in $modes; do
 done
 python3 -B tests/custom_models/mutations.py "$work/bin" "$work"
 '''
+
+[tasks."verify:image-input"]
+description = "Image input delivery, limits, refusals, cancellation, echoes and mutation controls"
+depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = 'python3 -B tests/image_input/verify.py "$RAVEN_RUN_DIR"'
 
 [tasks."test:release"]
 description = "Run the whole suite as the release check: unoptimized and -o:speed builds"

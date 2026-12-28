@@ -97,9 +97,11 @@ Use a terminal Claude result and process status for that distinction.
   entries, 16 string bytes with NULs and two pointers. Unset budgets the
   256-byte maximum model at open, Medium the exact configured model. A CLI
   rejection is never retried without the switch; real CLI acceptance of
-  --effort is unverified. Prompt checks model, nonblank UTF-8 text and
-  encoded size before spawn. Reject images, schema and effort overrides
-  explicitly, even in mixed input. Never silently omit requested features.
+  --effort is unverified. Prompt checks model, UTF-8 text, validated images
+  and encoded size before spawn. A prompt can consist of images alone.
+  Encode text and image blocks in order in one stream-json record. Reuse the
+  session scratch request buffer across retries. Reject schema and effort
+  overrides explicitly, including in mixed input.
 * Core validates common fields, serializes attempts, owns backoff (nil
   driver.wait), filters secrets across chunks, copies outcomes and calls
   close once per successful open. Config, inputs and contexts are borrowed.

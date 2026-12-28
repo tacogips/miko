@@ -62,3 +62,10 @@ The model string rule (`agent.valid_model`, `agent.MODEL_LIMIT`) lives in
 `process`. No package or import edge was added. `mise run verify:custom-models`
 rejects a model name or a model comparison in production code, delivers custom
 models through every driver and runs mutation controls on a copy.
+
+
+Image input limits, route capability and preflight live in `agent/images.odin`.
+Codex supplies the workspace rule from `process`. ACP, Codex and Pi RPC discard
+unused echoed image strings through `wire/elide.odin` before buffering frames.
+The package dependency graph is unchanged. `mise run verify:image-input`
+exercises the public query and driver delivery with offline fixtures.

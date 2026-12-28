@@ -102,6 +102,38 @@ Behavior changes a host should know about:
 - ACP still reads `opencode` and `muse` as the profile default. Set
   `acp.Options.literal_model` to treat them as ordinary granted models.
 
+## Images
+
+Ask `agent.image_support(driver, config)` before accepting attachments. The answer
+is `.Yes`, `.No` with a reason, or `.Unknown` when the driver cannot yet say. ACP
+can write its negotiated answer to a caller-owned `Options.image_seen` slot.
+Reset that slot if the executable or account changes.
+
+| Driver | Answer | MIME types | Count | Each | Total |
+| --- | --- | --- | ---: | ---: | ---: |
+| Claude Code and Pi RPC | Yes | PNG, JPEG, WebP, GIF | 20 | 10,000,000 | 58,720,256 |
+| ACP | Negotiated | PNG, JPEG, WebP, GIF | 20 | 10,000,000 | 58,720,256 |
+| Codex | Yes | Lowercase `image/…` | 20 | Frame limit | Shared frame limit |
+| OpenAI HTTP | Yes | Lowercase `image/…` | 20 | 20 MiB | Shared request limit |
+| Anthropic HTTP | Yes | PNG, JPEG, WebP, GIF | 20 | 10,000,000 | Shared request limit |
+| Gemini and OpenRouter HTTP | Yes | Lowercase `image/…` | 20 | Request limit | Shared request limit |
+| Cursor CLI and Cursor API | No | | | | |
+
+Sizes count base64 characters. A shared limit also covers JSON framing and
+text. Only Codex accepts paths, confined by its workspace path rule. Codex
+accepts lowercase image MIME types only, and the common 20-image limit also
+applies to Codex and HTTP. Anthropic HTTP enforces its per-image limit.
+
+```odin
+support := agent.image_support(driver, config)
+if support.answer == .Yes {
+    pictures := [1]agent.Image_Input{{mime_type = "image/png", data_base64 = encoded_png}}
+    input := agent.Turn_Input{prompt = question, images = pictures[:]}
+    out := agent.run_turn(driver, config, input, sink, cancel, allocator)
+    defer agent.free_outcome(&out, allocator)
+}
+```
+
 ## ACP driver
 
 The ACP driver supports the Cursor, Kiro, OpenCode and Muse ACP profiles, and
@@ -109,9 +141,10 @@ conditionally Antigravity (see below), through
 `agent.run_turn`. It implements newline-delimited JSON-RPC, session creation or
 authorized loading, prompt updates, and ACP v1 and v2 completion. At `.Locked`
 permission requests are denied; at `.DangerFullAccess` a request of the bound
-session is allowed once. `.ReadOnly` and `.WorkspaceWrite` are refused. Images,
-schemas and interactive permissions are unsupported. Model selection requires the configured
-grant where applicable. The caller owns the driver options and their referenced
+session is allowed once. `.ReadOnly` and `.WorkspaceWrite` are refused. Images
+require the capability in the initialize reply, before creating or loading a
+session. Schemas and interactive permissions are unsupported. Model selection
+requires the configured grant where applicable. The caller owns the driver options and their referenced
 storage until close.
 
 ### Antigravity (conditional)
@@ -184,8 +217,9 @@ result, err := agent.run_turn(driver, config, input, sink, cancel, allocator)
 - Success is provisional until stdin close, stdout EOF and a clean exit.
   Recovery from a provider error is accepted only through the full retry
   sequence with no visible failed text.
-- Bounds: 16 MiB stdout, 65536 frames, 1 MiB per frame, 4 MiB prompt, 4 MiB
-  display text. Exceeding one fails the turn; nothing grows without limit.
+- Bounds: 16 MiB of retained stdout, 65536 frames, 1 MiB per frame, 4 MiB prompt
+  and 4 MiB display text. Echoed image data is discarded before framing and
+  has a separate byte budget.
 - The child gets only a private HOME/TMP scratch directory, plus
   `OPENROUTER_API_KEY` when `live_credential` is granted. Caller `env` is rejected.
 - Live Pi compatibility has not been validated; the offline suite uses a

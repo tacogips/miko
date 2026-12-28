@@ -3,6 +3,7 @@ package acp
 import "core:mem"
 import "base:runtime"
 import "core:strings"
+import "core:sync"
 import "core:fmt"
 import "core:encoding/json"
 import "../agent"
@@ -71,10 +72,12 @@ tool_update :: proc(ledger: ^agent.Tool_Ledger, update: wire.Json, sink: agent.E
 }
 
 // Exchange owns one ordered sequence of requests on an already launched stream.
-exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, options: ^Options, blocks: []string, deadline: u64, sink: agent.Event_Sink, cancel: agent.Cancel, a: mem.Allocator, ledger: ^agent.Tool_Ledger = nil) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
+exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, options: ^Options, blocks: []string, deadline: u64, sink: agent.Event_Sink, cancel: agent.Cancel, a: mem.Allocator, ledger: ^agent.Tool_Ledger = nil, images: []agent.Image_Input = nil) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
  version := options.wire_version
  if version == 0 { version = 1 }
  session := config.vendor_session_id
+ s.eliding = len(images) > 0 || session != ""
+ s.elide.key = "data"
  defer {
   if err.kind != .None && s.prompt_complete && !s.write_partial && session != "" {
    encoded, json_err := json.marshal(session, {}, a)
@@ -116,9 +119,13 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
    fitted, fits_ok := fit_handoff(blocks, options.handoff, id, session, a)
    if !fits_ok { return {}, {kind = .OutOfMemory} }
    prompt_blocks = fitted
+   if prompt_size(id, session, prompt_blocks) > FRAME_LIMIT {
+    return {}, {kind = .Protocol, message = "cannot encode ACP request"}
+   }
+   s.image_bytes = image_block_bytes(images, prompt_blocks)
   }
-  request, ok := encode_request(kind, id, session, config.working_dir, config.model, version, prompt_blocks, a)
-  if !ok { return {}, {kind = .Protocol, message = "cannot encode ACP request"} }
+  request, ok := encode_request(kind, id, session, config.working_dir, config.model, version, prompt_blocks, a, images)
+  if !ok { return {}, {kind = .OutOfMemory} }
   if e := stream_write_request(s, state, request, kind == .Prompt, deadline, cancel); e.kind != .None { e.unknown_outcome = unknown_outcome(state^); return {}, e }
   for {
    decoder: mem.Dynamic_Arena
@@ -242,10 +249,19 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
     load, has_load := wire.json_get(caps, "loadSession")
     if has_load && load.kind != .Bool { return {}, {kind = .Protocol, message = "invalid ACP load capability"} }
     load_allowed = has_load && load.boolean
+    accepts_images := image_prompts(env.body, version)
+    if options.image_seen != nil {
+     sync.atomic_store_explicit((^u8)(options.image_seen), u8(agent.Image_Answer.Yes if accepts_images else agent.Image_Answer.No), .Release)
+    }
+    if len(images) != 0 && !accepts_images {
+     return {}, {kind = .UnsupportedCapability, message = IMAGE_REFUSAL}
+    }
    case .New:
     sid, exists, good := wire.json_string(env.body, "sessionId")
     if !exists || !good || len(sid) > 1024 || strings.trim_space(sid) == "" { return {}, {kind = .Protocol, message = "invalid ACP session"} }
-    session = fmt.aprintf("%s", sid, allocator = a)
+    copied, copied_ok := agent.dup_string(sid, a)
+    if !copied_ok { return {}, {kind = .OutOfMemory} }
+    session = copied
     _, models = wire.json_get(env.body, "models")
     if config.vendor == .Antigravity { selection = selection_evidence(env.body, config.model) }
    case .Load:

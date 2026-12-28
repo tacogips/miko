@@ -68,6 +68,7 @@ Handle :: struct {
 	core:                                    Core,
 	thread_id, turn_id:                      string,
 	line, outbox:                            Wbuf,
+	elide:                                   wire.Elide,
 	out_off:                                 int,
 	marks:                                   [dynamic]Mark,
 	counters:                                wire.Stream_Counters,
@@ -96,7 +97,7 @@ Handle :: struct {
 // driver returns the Codex driver. options must outlive the run and may not be
 // nil in practice: trusted_profile has no default.
 driver :: proc(options: ^Options) -> agent.Driver {
-	return agent.Driver{ctx = rawptr(options), open = open_session, prompt = prompt_turn, close = close_session, wait = nil}
+	return agent.Driver{ctx = rawptr(options), open = open_session, prompt = prompt_turn, close = close_session, wait = nil, image_request_check = image_request_check, images = image_support}
 }
 
 resolve_options :: proc(o: ^Options) -> (l: Limits, ok: bool) {
@@ -457,4 +458,32 @@ close_session :: proc(handle: rawptr, scratch: mem.Allocator) -> agent.Agent_Err
 		return make_error(.Transport, process.ECHILD, "child status unavailable")
 	}
 	return agent.Agent_Error{}
+}
+
+image_limits :: proc(frame_bytes: u64) -> agent.Image_Limits {
+ limits := agent.default_image_limits()
+ limits.other_types = true
+ limits.each, limits.total = frame_bytes, frame_bytes
+ limits.path_ok = process.path_confined
+ return limits
+}
+
+@(private)
+image_support :: proc(ctx: rawptr, _: agent.Session_Config) -> agent.Image_Support {
+ limits, ok := resolve_options((^Options)(ctx))
+ return {answer = .Yes, limits = image_limits(limits.frame_bytes if ok else DEFAULT_FRAME_BYTES)}
+}
+
+@(private)
+image_request_check :: proc(ctx: rawptr, config: agent.Session_Config, input: agent.Turn_Input) -> agent.Agent_Error {
+ limits, ok := resolve_options((^Options)(ctx))
+ if !ok { return {} }
+ model := input.model_override if input.model_override != "" else config.model
+ effort := input.effort_override if input.effort_override != .Unset else config.effort
+ // The peer assigns the thread ID during open. Count all known bytes here,
+ // then include the actual ID before reserving or writing the frame.
+ if _, fits := turn_frame_size("", config.system_prompt, model, effort, input, limits.frame_bytes); !fits {
+  return make_error(.InvalidParams, 0, "request exceeds the frame limit")
+ }
+ return {}
 }

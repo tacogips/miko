@@ -93,16 +93,16 @@ fixed_args :: proc(access: agent.Access_Level, out: ^[ARGS_MAX]string) -> int {
 }
 
 validate_input :: proc(input: agent.Turn_Input) -> agent.Agent_Error {
-	if len(input.images) != 0 || input.output_schema_json != "" || input.effort_override != .Unset {
+	if input.output_schema_json != "" || input.effort_override != .Unset {
 		return make_error(.UnsupportedCapability, 0, "unsupported turn input")
 	}
 	if input.model_override != "" && !valid_model(input.model_override) {
 		return make_error(.InvalidParams, 0, "invalid model")
 	}
-	if !utf8.valid_string(input.prompt) || len(strings.trim_space(input.prompt)) == 0 {
+	if !utf8.valid_string(input.prompt) || (len(input.images) == 0 && len(strings.trim_space(input.prompt)) == 0) {
 		return make_error(.InvalidParams, 0, "prompt must be nonblank UTF-8")
 	}
-	return agent.Agent_Error{}
+	return agent.check_images(input.images, agent.default_image_limits(), "")
 }
 
 // --- JSON string encoding ------------------------------------------------------
@@ -175,17 +175,24 @@ REQ_BLOCK_CLOSE :: `"}`
 REQ_SUFFIX :: "]}}\n"
 @(private = "file")
 REQ_INSTRUCTIONS :: "Instructions:\n"
+@(private = "file")
+REQ_IMAGE_OPEN :: `{"type":"image","source":{"type":"base64","media_type":"`
+@(private = "file")
+REQ_IMAGE_DATA :: `","data":"`
+@(private = "file")
+REQ_IMAGE_CLOSE :: `"}}`
 
 // Every byte expands at most six times, so no count of an admitted input can
 // overflow, including where int has 32 bits.
 @(private = "file")
 REQ_FIXED_BOUND :: len(REQ_PREFIX) + 2 * (len(REQ_BLOCK_OPEN) + len(REQ_BLOCK_CLOSE)) +
-	6 * len(REQ_INSTRUCTIONS) + len(",") + len(REQ_SUFFIX)
+	6 * len(REQ_INSTRUCTIONS) + len(",") + len(REQ_SUFFIX) + agent.IMAGE_TOTAL_LIMIT +
+	agent.IMAGE_COUNT_LIMIT * (1 + 127 + len(REQ_IMAGE_OPEN) + len(REQ_IMAGE_DATA) + len(REQ_IMAGE_CLOSE))
 #assert(REQ_FIXED_BOUND + 6 * MAX_TURN_LIMIT < max(i32))
 
 // out_record is the single record layout behind sizing and writing.
 @(private = "file")
-out_record :: proc(o: ^Out, prompt, system_prompt: string, with_system: bool) {
+out_record :: proc(o: ^Out, prompt, system_prompt: string, with_system: bool, images: []agent.Image_Input = nil) {
 	out_raw(o, REQ_PREFIX)
 	if with_system {
 		// A separate user-role block, then a comma.
@@ -195,9 +202,22 @@ out_record :: proc(o: ^Out, prompt, system_prompt: string, with_system: bool) {
 		out_raw(o, REQ_BLOCK_CLOSE)
 		out_byte(o, ',')
 	}
-	out_raw(o, REQ_BLOCK_OPEN)
-	out_body(o, prompt)
-	out_raw(o, REQ_BLOCK_CLOSE)
+	with_text := len(images) == 0 || !agent.is_blank(prompt)
+	if with_text {
+		out_raw(o, REQ_BLOCK_OPEN)
+		out_body(o, prompt)
+		out_raw(o, REQ_BLOCK_CLOSE)
+	}
+	for img, i in images {
+		if with_text || i > 0 {
+			out_byte(o, ',')
+		}
+		out_raw(o, REQ_IMAGE_OPEN)
+		out_raw(o, img.mime_type)
+		out_raw(o, REQ_IMAGE_DATA)
+		out_raw(o, img.data_base64)
+		out_raw(o, REQ_IMAGE_CLOSE)
+	}
 	out_raw(o, REQ_SUFFIX)
 }
 
@@ -244,12 +264,32 @@ build_request :: proc(h: ^Handle, input: agent.Turn_Input, a: mem.Allocator) -> 
 	if !fits {
 		return nil, make_error(.InvalidParams, 0, "request exceeds the frame limit")
 	}
-	buf, merr := make([]u8, int(total), a)
-	if merr != nil {
-		return nil, make_error(.OutOfMemory, 0, "")
+	if len(input.images) > 0 {
+		// The text fits its own budget; the whole record has the hard one.
+		count: Out
+		out_record(&count, input.prompt, h.system_prompt, h.system_prompt != "", input.images)
+		if u64(count.n) > MAX_TURN_LIMIT {
+			return nil, make_error(.InvalidParams, 0, "request exceeds the frame limit")
+		}
+		total = u64(count.n)
+	}
+	// Only storage of the session's own scratch outlives this call.
+	cached := h.scratch.procedure != nil && a == h.scratch
+	buf: []u8
+	if cached && u64(len(h.request)) >= total {
+		buf = h.request[:int(total)]
+	} else {
+		fresh, merr := make([]u8, int(total), a)
+		if merr != nil {
+			return nil, make_error(.OutOfMemory, 0, "")
+		}
+		if cached {
+			h.request = fresh
+		}
+		buf = fresh
 	}
 	o := Out{buf = buf}
-	out_record(&o, input.prompt, h.system_prompt, h.system_prompt != "")
+	out_record(&o, input.prompt, h.system_prompt, h.system_prompt != "", input.images)
 	if o.n != int(total) {
 		// Unreachable by construction; fail closed and wipe rather than send.
 		mem.zero_explicit(raw_data(buf), len(buf))

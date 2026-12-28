@@ -315,6 +315,47 @@ limits_are_exact :: proc(t: ^testing.T) {
 }
 
 @(test)
+empty_lines_count_bytes_without_polling :: proc(t: ^testing.T) {
+	seen: Seen
+	s: Stream
+	test_stream_init(&s, &seen)
+	defer seen_free(&seen)
+	defer test_stream_free(&s)
+
+	polls := 0
+	// lifetime: polls belongs to this test and stream_feed calls it synchronously.
+	s.cancel = {ctx = &polls, requested = proc(ctx: rawptr) -> bool {
+		(^int)(ctx)^ += 1
+		return false
+	}}
+	chunk: [65_536]u8
+	for &b in chunk {
+		b = '\n'
+	}
+	testing.expect_value(t, stream_feed(&s, chunk[:]).kind, agent.Error_Kind.None)
+	testing.expect_value(t, polls, 0)
+	testing.expect_value(t, s.counters.total, u64(len(chunk)))
+	testing.expect_value(t, s.counters.frame, u64(0))
+	testing.expect_value(t, s.records, 0)
+
+	polls = 0
+	for i := 0; i < len(chunk); i += 2 {
+		chunk[i] = '\r'
+	}
+	testing.expect_value(t, stream_feed(&s, chunk[:]).kind, agent.Error_Kind.None)
+	testing.expect_value(t, polls, 0)
+	testing.expect_value(t, s.counters.total, u64(2 * len(chunk)))
+	testing.expect_value(t, s.counters.frame, u64(0))
+	testing.expect_value(t, s.records, 0)
+
+	polls = 0
+	record := "{\"type\":\"system\"}\n"
+	testing.expect_value(t, stream_feed(&s, transmute([]u8)record).kind, agent.Error_Kind.None)
+	testing.expect(t, polls > 0, "nonempty records check liveness")
+	testing.expect_value(t, s.records, 1)
+}
+
+@(test)
 total_stdout_bound_counts_delimiters :: proc(t: ^testing.T) {
 	c := wire.Stream_Counters{total = STDOUT_LIMIT - 1}
 	testing.expect(t, wire.take_bytes(&c, 0, true, FRAME_LIMIT, STDOUT_LIMIT), "the last byte may be an LF")

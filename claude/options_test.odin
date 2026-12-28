@@ -196,7 +196,10 @@ prompt_rejects_unsupported_input_before_spawn :: proc(t: ^testing.T) {
 	}{
 		{"blank", {prompt = " \n\t"}, .InvalidParams},
 		{"invalid utf8", {prompt = "a\xffb"}, .InvalidParams},
-		{"images", {prompt = "x", images = images}, .UnsupportedCapability},
+		{"image type", {prompt = "x", images = []agent.Image_Input{{mime_type = "text/png", data_base64 = "AA=="}}}, .InvalidParams},
+		{"image base64", {prompt = "x", images = []agent.Image_Input{{mime_type = "image/png", data_base64 = "AAA"}}}, .InvalidParams},
+		{"image path", {prompt = "x", images = []agent.Image_Input{{mime_type = "image/png", local_path = "picture.png"}}}, .InvalidParams},
+		{"schema and image", {prompt = "x", images = images, output_schema_json = "{}"}, .UnsupportedCapability},
 		{"schema", {prompt = "x", output_schema_json = "{}"}, .UnsupportedCapability},
 		{"effort", {prompt = "x", effort_override = .High}, .UnsupportedCapability},
 		{"override", {prompt = "x", model_override = "a b"}, .InvalidParams},
@@ -206,6 +209,8 @@ prompt_rejects_unsupported_input_before_spawn :: proc(t: ^testing.T) {
 		testing.expectf(t, err.kind == tc.want, "%s: got %v", tc.name, err.kind)
 		testing.expectf(t, !err.unknown_outcome && !err.retryable, "%s: flags", tc.name)
 	}
+	testing.expect_value(t, validate_input({prompt = "x", images = images}).kind, agent.Error_Kind.None)
+	testing.expect_value(t, validate_input({images = images}).kind, agent.Error_Kind.None)
 	cancelled := true
 	cancel := agent.Cancel{ctx = &cancelled, requested = proc(ctx: rawptr) -> bool { return (^bool)(ctx)^ }}
 	_, err := drv.prompt(h, agent.Turn_Input{prompt = "x"}, 1, agent.Event_Sink{}, cancel, a)

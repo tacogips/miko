@@ -289,11 +289,11 @@ validate_config :: proc(o: ^Options, c: agent.Session_Config) -> agent.Agent_Err
 }
 
 validate_input :: proc(input: agent.Turn_Input) -> agent.Agent_Error {
-	if len(input.images) != 0 || input.output_schema_json != "" || input.model_override != "" || input.effort_override != .Unset {
+	if input.output_schema_json != "" || input.model_override != "" || input.effort_override != .Unset {
 		return unsupported("unsupported pi RPC prompt options")
 	}
 	if len(input.prompt) > PROMPT_LIMIT || !utf8.valid_string(input.prompt) {
 		return invalid("invalid pi RPC prompt")
 	}
-	return {}
+	return agent.check_images(input.images, agent.default_image_limits(), "")
 }

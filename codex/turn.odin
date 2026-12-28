@@ -275,6 +275,17 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	// Encode before any state change: an invalid or oversize request writes
 	// no turn byte and leaves the session untouched.
 	start := h.outbox.n
+	if len(input.images) != 0 {
+		size, fits := turn_frame_size(h.thread_id, h.system_prompt, model, effort, input, h.limits.frame_bytes)
+		if !fits {
+			return {}, make_error(.InvalidParams, 0, "request exceeds the frame limit")
+		}
+		// Keep room for control frames while the prompt is in flight.
+		if !wb_reserve(&h.outbox, size + 4096) {
+			return {}, {kind = .OutOfMemory}
+		}
+		h.elide.key = "url"
+	}
 	// A rejected request is removed alone: earlier queued frames and their marks
 	// stay consistent with the outbox.
 	if !build_turn_start(&h.outbox, h.thread_id, h.system_prompt, model, effort, input) {

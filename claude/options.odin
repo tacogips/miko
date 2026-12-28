@@ -54,6 +54,11 @@ Handle :: struct {
 	system_prompt: string,
 	access:        agent.Access_Level, // fixed at open
 	closed, busy:  bool,
+	scratch:       mem.Allocator, // the allocator given to open_session
+	// lifetime: owned by the turn scratch arena behind `scratch`, never by
+	// another allocator. A retry reuses it; prompt_turn wipes it after each
+	// attempt and close_session drops it.
+	request:       []u8,
 	cleanup_fault: bool, // a reap budget expired (reported as CloseTimeout)
 	reap_fault:    bool, // a leader was released without a consumed status
 	// Test seams. Nil in production.
@@ -72,6 +77,7 @@ driver :: proc(options: ^Options) -> agent.Driver {
 		prompt = prompt_turn,
 		close  = close_session,
 		wait   = nil,
+		images = image_support,
 	}
 }
 
@@ -318,6 +324,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		process.wipe_envp(envp)
 		return nil, make_error(.OutOfMemory, 0, "")
 	}
+	h.scratch = scratch
 	h.limits = limits
 	h.exe = exe
 	h.cwd = cwd
@@ -343,6 +350,8 @@ close_session :: proc(handle: rawptr, scratch: mem.Allocator) -> agent.Agent_Err
 	h.system_prompt = ""
 	process.wipe_envp(h.envp)
 	h.envp = nil
+	h.request = nil
+	h.scratch = {}
 	if h.cleanup_fault {
 		return make_error(.CloseTimeout, 0, "child reap exceeded its budget")
 	}
@@ -351,4 +360,9 @@ close_session :: proc(handle: rawptr, scratch: mem.Allocator) -> agent.Agent_Err
 		return make_error(.Transport, process.ECHILD, "child status unavailable")
 	}
 	return agent.Agent_Error{}
+}
+
+@(private)
+image_support :: proc(_: rawptr, _: agent.Session_Config) -> agent.Image_Support {
+	return {answer = .Yes, limits = agent.default_image_limits()}
 }

@@ -188,6 +188,8 @@ Driver :: struct {
 	prompt: Prompt_Proc,
 	close:  Close_Proc,
 	wait:   Wait_Proc,
+	image_request_check: Image_Request_Check_Proc, // optional shared request budget
+	images: Images_Proc, // what image input the driver takes; nil: not stated
 }
 Outcome :: struct {
 	result:             Turn_Result,

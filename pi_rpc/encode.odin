@@ -6,6 +6,7 @@ package pi_rpc
 // delimiter, and a reader that also splits on those separators must not see one.
 
 import "core:mem"
+import "../agent"
 
 Command :: enum u8 {
 	Get_State,
@@ -149,7 +150,7 @@ format_id :: proc(buf: []u8, seq: u64) -> string {
 
 // text is the prompt (Prompt), the model (Set_Model, already validated to need
 // no escaping beyond the generic rule) or the peer's dialog ID (Dialog_Response).
-command_size :: proc(kind: Command, seq: u64, text: string) -> int {
+command_size :: proc(kind: Command, seq: u64, text: string, images: []agent.Image_Input = nil) -> int {
 	switch kind {
 	case .Get_State:
 		return len(`{"type":"get_state","id":}`) + id_len(seq) + 1
@@ -158,7 +159,7 @@ command_size :: proc(kind: Command, seq: u64, text: string) -> int {
 	case .Set_Model:
 		return len(`{"type":"set_model","id":,"provider":"` + PROVIDER_NAME + `","modelId":""}`) + id_len(seq) + escaped_len(text) + 1
 	case .Prompt:
-		return len(`{"type":"prompt","id":,"message":""}`) + id_len(seq) + escaped_len(text) + 1
+		return len(`{"type":"prompt","id":,"message":""}`) + id_len(seq) + escaped_len(text) + 1 + image_member_bytes(images)
 	case .Dialog_Response:
 		return len(`{"type":"extension_ui_response","id":"","cancelled":true}`) + escaped_len(text) + 1
 	}
@@ -167,8 +168,8 @@ command_size :: proc(kind: Command, seq: u64, text: string) -> int {
 
 // Returns one LF-terminated frame owned by a. A failure allocates nothing that
 // survives.
-encode_command :: proc(kind: Command, seq: u64, text: string, a: mem.Allocator) -> (frame: []u8, ok: bool) {
-	size := command_size(kind, seq, text)
+encode_command :: proc(kind: Command, seq: u64, text: string, a: mem.Allocator, images: []agent.Image_Input = nil) -> (frame: []u8, ok: bool) {
+	size := command_size(kind, seq, text, images)
 	buf, err := make([]u8, size, a)
 	if err != nil {
 		return nil, false
@@ -194,7 +195,20 @@ encode_command :: proc(kind: Command, seq: u64, text: string, a: mem.Allocator) 
 		put_id(&w, seq)
 		put(&w, `,"message":"`)
 		put_escaped(&w, text)
-		put(&w, `"}`)
+		put(&w, `"`)
+		if len(images) != 0 {
+			put(&w, IMAGE_MEMBER)
+			for img, i in images {
+				if i != 0 { put_byte(&w, ',') }
+				put(&w, IMAGE_DATA)
+				put(&w, img.data_base64)
+				put(&w, IMAGE_MIME)
+				put(&w, img.mime_type)
+				put(&w, IMAGE_END)
+			}
+			put_byte(&w, ']')
+		}
+		put_byte(&w, '}')
 	case .Dialog_Response:
 		put(&w, `{"type":"extension_ui_response","id":"`)
 		put_escaped(&w, text)
@@ -202,7 +216,23 @@ encode_command :: proc(kind: Command, seq: u64, text: string, a: mem.Allocator) 
 	}
 	put_byte(&w, '\n')
 	if w.at != size {
+		mem.zero_explicit(raw_data(buf), len(buf))
+		delete(buf, a)
 		return nil, false
 	}
 	return buf, true
+}
+
+IMAGE_MEMBER :: `,"images":[`
+IMAGE_DATA :: `{"type":"image","data":"`
+IMAGE_MIME :: `","mimeType":"`
+IMAGE_END :: `"}`
+
+image_member_bytes :: proc(images: []agent.Image_Input) -> int {
+ if len(images) == 0 { return 0 }
+ n := len(IMAGE_MEMBER) + len(images)
+ for img in images {
+  n += len(IMAGE_DATA) + len(img.data_base64) + len(IMAGE_MIME) + len(img.mime_type) + len(IMAGE_END)
+ }
+ return n
 }

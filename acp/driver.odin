@@ -29,7 +29,7 @@ fit_handoff :: proc(blocks: []string, handoff: ^Handoff, id: u64, session: strin
 }
 
 driver :: proc(options: ^Options) -> agent.Driver {
- return {ctx = rawptr(options), open = open_session, prompt = prompt_turn, close = close_session}
+ return {ctx = rawptr(options), open = open_session, prompt = prompt_turn, close = close_session, images = image_support}
 }
 
 open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Cancel, scratch: mem.Allocator) -> (rawptr, agent.Agent_Error) {
@@ -113,7 +113,7 @@ prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
  if alloc_err != nil { return {}, {kind = .OutOfMemory} }
  stream.owner = &owner
  if h.config.access != .Locked { stream.read_limit, stream.frame_limit = TOOL_STREAM_LIMIT, TOOL_FRAME_COUNT_LIMIT }
- result, err = exchange(stream, &h.state, h.config, h.options, blocks[:count], h.deadline, sink, cancel, h.alloc, ledger)
+ result, err = exchange(stream, &h.state, h.config, h.options, blocks[:count], h.deadline, sink, cancel, h.alloc, ledger, input.images)
  if err.kind != .None {
   if h.state.required && !h.state.selected { _ = record_selection(&h.state, false) }
   err.unknown_outcome = unknown_outcome(h.state)

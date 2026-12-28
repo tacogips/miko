@@ -369,13 +369,3 @@ json_writer_escapes_and_sorts :: proc(t: ^testing.T) {
 	out_init(&o5, context.temp_allocator, 1024)
 	testing.expect(t, !out_json_text(&o5, `{"a":1,"a":2}`, context.temp_allocator))
 }
-
-@(test)
-base64_check_accepts_only_padded_standard_alphabet :: proc(t: ^testing.T) {
-	for good in ([?]string{"QUJD", "QUI=", "QQ==", "AAAA////"}) {
-		testing.expectf(t, base64_valid(good), "valid %s", good)
-	}
-	for bad in ([?]string{"", "QUJ", "QU=D", "Q===", "QUJD=", "QU-D", "QU D", "=QUJ"}) {
-		testing.expectf(t, !base64_valid(bad), "invalid %q", bad)
-	}
-}

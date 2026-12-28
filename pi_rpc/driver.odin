@@ -50,7 +50,8 @@ Turn :: struct {
 	out:                                     []u8,
 	out_at:                                  int,
 	is_prompt:                               bool,
-	command_bytes:                           u64,
+	command_bytes, command_limit:            u64,
+	elide:                                   wire.Elide,
 	seq:                                     u64, // sequence number of the prompt command
 	id_buf:                                  [ID_BUF_BYTES]u8,
 	await_id, await_cmd, expect_model:       string,
@@ -67,7 +68,7 @@ Turn :: struct {
 }
 
 driver :: proc(options: ^Options) -> agent.Driver {
-	return {ctx = rawptr(options), open = open_session, prompt = prompt_turn, close = close_session}
+	return {ctx = rawptr(options), open = open_session, prompt = prompt_turn, close = close_session, images = image_support}
 }
 
 // A checked concatenation: a failed allocation is reported, never truncated.
@@ -203,7 +204,7 @@ fault_for :: proc(e: agent.Agent_Error) -> Fault {
 // Starts one command: its bytes are written while the child's output is read,
 // so a chatty child cannot deadlock a large prompt.
 begin_send :: proc(t: ^Turn, frame: []u8, seq: u64, command: string, prompt: bool) -> agent.Agent_Error {
-	total, ok := wire.accept_count(t.command_bytes, u64(len(frame)), COMMAND_LIMIT)
+	total, ok := wire.accept_count(t.command_bytes, u64(len(frame)), t.command_limit)
 	if !ok {
 		return invalid("pi RPC command limit exceeded")
 	}
@@ -255,7 +256,7 @@ respond_dialog :: proc(t: ^Turn, id: string) {
 	if !ok {
 		return
 	}
-	total, within := wire.accept_count(t.command_bytes, u64(len(frame)), COMMAND_LIMIT)
+	total, within := wire.accept_count(t.command_bytes, u64(len(frame)), t.command_limit)
 	if !within {
 		return
 	}
@@ -272,7 +273,7 @@ try_abort :: proc(t: ^Turn) {
 	if !ok {
 		return
 	}
-	total, within := wire.accept_count(t.command_bytes, u64(len(frame)), COMMAND_LIMIT)
+	total, within := wire.accept_count(t.command_bytes, u64(len(frame)), t.command_limit)
 	if !within {
 		return
 	}
@@ -532,7 +533,14 @@ pump :: proc(t: ^Turn) -> agent.Agent_Error {
 		n, status, rerr := process.read_some(child, t.chunk)
 		if n > 0 {
 			progressed = true
-			if e := feed(t, t.chunk[:n]); e.kind != .None {
+			chunk := t.chunk[:n]
+			if t.elide.key != "" {
+				chunk = wire.elide(&t.elide, chunk)
+				if t.elide.dropped > agent.IMAGE_ECHO_LIMIT {
+					return {kind = .Protocol, message = "pi RPC output limit exceeded"}
+				}
+			}
+			if e := feed(t, chunk); e.kind != .None {
 				return e
 			}
 		}
@@ -656,7 +664,7 @@ run_exchange :: proc(t: ^Turn, model: string) -> (handled: bool, err: agent.Agen
 // Checks every encoded size before anything is allocated or spawned, then
 // encodes the commands and allocates the frame, chunk and text buffers.
 @(private)
-prepare_turn_frames :: proc(t: ^Turn, model, prompt: string) -> agent.Agent_Error {
+prepare_turn_frames :: proc(t: ^Turn, model, prompt: string, images: []agent.Image_Input = nil) -> agent.Agent_Error {
 	h := t.h
 	prompt_seq: u64 = 2
 	if model != "" {
@@ -667,8 +675,10 @@ prepare_turn_frames :: proc(t: ^Turn, model, prompt: string) -> agent.Agent_Erro
 	if model != "" {
 		size_model = command_size(.Set_Model, 2, model)
 	}
-	size_prompt := command_size(.Prompt, prompt_seq, prompt)
-	if u64(size_state) + u64(size_model) + u64(size_prompt) > COMMAND_LIMIT {
+	size_prompt := command_size(.Prompt, prompt_seq, prompt, images)
+	t.command_limit = COMMAND_LIMIT + u64(image_member_bytes(images))
+	if len(images) != 0 { t.elide.key = "data" }
+	if u64(size_state) + u64(size_model) + u64(size_prompt) > t.command_limit {
 		return invalid("pi RPC request too large")
 	}
 	ok: bool
@@ -682,7 +692,7 @@ prepare_turn_frames :: proc(t: ^Turn, model, prompt: string) -> agent.Agent_Erro
 			return {kind = .OutOfMemory}
 		}
 	}
-	t.prompt_frame, ok = encode_command(.Prompt, prompt_seq, prompt, h.alloc)
+	t.prompt_frame, ok = encode_command(.Prompt, prompt_seq, prompt, h.alloc, images)
 	if !ok {
 		return {kind = .OutOfMemory}
 	}
@@ -794,7 +804,7 @@ prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	t.sink = sink
 	t.cancel = cancel
 	t.deadline = h.deadline
-	if e := prepare_turn_frames(&t, model, input.prompt); e.kind != .None {
+	if e := prepare_turn_frames(&t, model, input.prompt, input.images); e.kind != .None {
 		return {}, e
 	}
 	wire.wipe_arena_init(&t.tmp, scratch)
@@ -854,4 +864,9 @@ prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 		stop = "handled"
 	}
 	return {result_text = string(t.text[:]), stop_reason = stop, usage = t.m.usage, allow_empty_text = handled}, {}
+}
+
+@(private)
+image_support :: proc(_: rawptr, _: agent.Session_Config) -> agent.Image_Support {
+ return {answer = .Yes, limits = agent.default_image_limits()}
 }

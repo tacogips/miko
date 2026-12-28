@@ -71,14 +71,15 @@ nonempty turn override before session model. Require a nonblank model
 except for Cursor. A nonblank model follows `agent.valid_model` and is sent
 byte for byte. Validate UTF-8, escape every string, sort object keys
 and validate embedded structures before serialization. Accept only inline
-validated images where supported. Reject local paths, unsupported schemas
-and tools rather than silently changing requests.
+validated images where supported, up to 20 per turn. Encoded image data
+shares the request byte budget. Reject local paths, unsupported schemas
+and tools before transport.
 
 | Vendor and reference target | JSON request | Evidence and output |
 | --- | --- | --- |
 | CursorApi `api.cursor.com/v0/agents` | `prompt.text`, optional model, repos with URL and optional startingRef, presence-aware workOnCurrentBranch and autoCreatePr. No images, search or reuse | One complete JSON object within 65,536 bytes. Emit one snapshot from result or nonempty id, status, latestRunId and url fields in that order. Return id when present and end_turn. No usage |
 | OpenAi `api.openai.com/v1/responses` | Stream user input_text and input_image data URLs, instructions, previous_response_id and optional web_search. Cap each encoded image at 20 MiB | Match response.output_text.delta and reasoning deltas separately. Capture response.id. Require response.completed or response.incomplete with consistent status when supplied. Fail on response.failed or error |
-| Anthropic `api.anthropic.com/v1/messages` | Stream user text and base64 image blocks, system, max_tokens 4096, version 2023-06-01 and optional web_search_20250305 | Capture message.id, text_delta and thinking_delta. Require message_delta stop_reason. Allow one following message_stop as framing |
+| Anthropic `api.anthropic.com/v1/messages` | Stream user text and PNG, JPEG, WebP or GIF base64 blocks of up to 10,000,000 characters each, system, max_tokens 4096, version 2023-06-01 and optional web_search_20250305 | Capture message.id, text_delta and thinking_delta. Require message_delta stop_reason. Allow one following message_stop as framing |
 | Gemini `generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse` | The model percent-encoded as one path segment (`.` and `..` refused), user contents with text and inlineData parts, systemInstruction and optional google_search | Read candidate zero in part order, separating thought from text. Require its finishReason |
 | OpenRouter `openrouter.ai/api/v1/chat/completions` | Stream system then user messages with text and image_url, stream_options.include_usage and usage.include true, optional web plugin | Read choice zero delta.content and delta.reasoning. Require finish_reason. Permit a final usage-only frame before optional `[DONE]` |
 

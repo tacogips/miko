@@ -162,37 +162,49 @@ alloc_request_encoding_fails_closed :: proc(t: ^testing.T) {
 	defer mem.dynamic_arena_destroy(&good_arena)
 	good := mem.dynamic_arena_allocator(&good_arena)
 
-	for system in ([?]string{"", "be brief \"now\""}) {
-		h := Handle{limits = Limits{1000, 100, 100, 1 << 20, 1 << 22}, system_prompt = system}
-		input := agent.Turn_Input{prompt = "prompt é \"q\"\n"}
-		ref, rerr := build_request(&h, input, good)
-		testing.expect_value(t, rerr.kind, agent.Error_Kind.None)
+	images := [1]agent.Image_Input{{mime_type = "image/png", data_base64 = "QUJD"}}
+	for cached in ([2]bool{false, true}) {
+		for with_image in ([2]bool{false, true}) {
+			for system in ([?]string{"", "be brief \"now\""}) {
+				reference := Handle{limits = Limits{1000, 100, 100, 1 << 20, 1 << 22}, system_prompt = system}
+				input := agent.Turn_Input{prompt = "prompt é \"q\"\n"}
+				if cached { reference.scratch = good }
+				if with_image { input.images = images[:] }
+				ref, rerr := build_request(&reference, input, good)
+				testing.expect_value(t, rerr.kind, agent.Error_Kind.None)
 
-		reached_clean := false
-		for n in 1 ..= 64 {
-			backing: mem.Dynamic_Arena
-			mem.dynamic_arena_init(&backing)
-			f := Fail_Alloc{inner = mem.dynamic_arena_allocator(&backing), fail_at = n}
-			req, err := build_request(&h, input, fail_allocator(&f))
-			#partial switch err.kind {
-			case .None:
-				// Success must be byte-identical: never a request that silently
-				// lost its instructions block.
-				testing.expectf(t, string(req) == string(ref), "n=%d system=%q: request differs from the reference", n, system)
-			case .OutOfMemory:
-				testing.expect(t, req == nil)
-				testing.expect(t, !err.unknown_outcome && !err.retryable)
-			case:
-				testing.expectf(t, false, "n=%d: unexpected %v", n, err.kind)
-			}
-			done := f.failures == 0
-			mem.dynamic_arena_destroy(&backing)
-			if done {
-				reached_clean = true
-				break
+				reached_clean, saw_failure := false, false
+				for n in 1 ..= 64 {
+					backing: mem.Dynamic_Arena
+					mem.dynamic_arena_init(&backing)
+					f := Fail_Alloc{inner = mem.dynamic_arena_allocator(&backing), fail_at = n}
+					a := fail_allocator(&f)
+					h := Handle{limits = reference.limits, system_prompt = system}
+					if cached { h.scratch = a }
+					req, err := build_request(&h, input, a)
+					#partial switch err.kind {
+					case .None:
+						// Success must be byte-identical: never a request that silently
+						// lost its instructions block.
+						testing.expectf(t, string(req) == string(ref), "n=%d system=%q: request differs from the reference", n, system)
+					case .OutOfMemory:
+						saw_failure = true
+						testing.expect(t, h.request == nil)
+						testing.expect(t, req == nil)
+						testing.expect(t, !err.unknown_outcome && !err.retryable)
+					case:
+						testing.expectf(t, false, "n=%d: unexpected %v", n, err.kind)
+					}
+					done := f.failures == 0
+					mem.dynamic_arena_destroy(&backing)
+					if done {
+						reached_clean = true
+						break
+					}
+				}
+				testing.expect(t, reached_clean && saw_failure)
 			}
 		}
-		testing.expect(t, reached_clean)
 	}
 }
 

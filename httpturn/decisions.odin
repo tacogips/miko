@@ -399,7 +399,7 @@ validate_decisions :: proc(c: ^Checker, req: Decisions_Request) -> bool {
 	}
 	for a, i in req.assets {
 		fmt_ok := a.format == "png" || a.format == "jpg" || a.format == "jpeg"
-		if len(a.key) == 0 || !refs[i] || !fmt_ok || !base64_valid(a.data_base64) {
+		if len(a.key) == 0 || !refs[i] || !fmt_ok || !agent.valid_base64(a.data_base64) {
 			c.viol = .InvalidAsset
 			return false
 		}

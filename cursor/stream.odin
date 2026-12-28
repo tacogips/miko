@@ -73,7 +73,7 @@ timeout_error :: proc() -> agent.Agent_Error {
 	return {kind = .Transport, code = TIMEOUT_CODE, message = "cursor deadline exceeded"}
 }
 
-// Cancellation or expiry, checked around every unit of work.
+// Cancellation or expiry, checked around reads and nonempty records.
 check_live :: proc(s: ^Stream) -> agent.Agent_Error {
 	if stream_cancelled(s.cancel) {
 		return cancelled_error()
@@ -262,8 +262,13 @@ stream_feed :: proc(s: ^Stream, data: []u8) -> agent.Agent_Error {
 		}
 		n := s.line_len
 		s.line_len = 0
+		records := s.records
 		if e := stream_line(s, n); e.kind != .None {
 			return e
+		}
+		// run_stream checks liveness before each read of at most CHUNK_BYTES.
+		if s.records == records {
+			continue
 		}
 		if e := check_live(s); e.kind != .None {
 			return e

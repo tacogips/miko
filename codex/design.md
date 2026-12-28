@@ -50,7 +50,9 @@ Use LF-delimited UTF-8 JSON objects on stdin/stdout, accepting CRLF. Emit Codex 
 
 Validate all turn fields before sending any turn bytes. Reject blank-only models and invalid UTF-8. A nonempty model_override wins verbatim over config.model. Effort override inherits only at Unset. Omit effective Unset, send None, Low, Medium, High, XHigh and Max as "none", "low", "medium", "high", "xhigh" and "max" per `core/types.rs`. Never downgrade rejected values. Validate output_schema_json as one object and embed it as JSON with its original bytes, never a quoted string or file path. Reject literal line breaks incompatible with single-line framing.
 
-Start input with a text block containing the prompt verbatim, prefixed by system_prompt and two newlines when supplied, with user-role authority. Allow image-only turns. Append one block per image in order. Follow session.rs path precedence when both representations exist. Use `localImage` with path for caller-staged absolute paths confined to the trusted workspace, without opening them. Otherwise use `image` with url `data:<mime>;base64,<data>`. Validate image MIME syntax and strict base64 for inline input. Reject unusable data, unsafe paths and oversize requests explicitly. Do not mutate or retain caller images.
+Start input with a text block containing the prompt verbatim, prefixed by system_prompt and two newlines when supplied, with user-role authority. Allow image-only turns. Append one block per image in order. Follow session.rs path precedence when both representations exist. Use `localImage` with path for caller-staged absolute paths confined to the trusted workspace, without opening them. Otherwise use `image` with url `data:<mime>;base64,<data>`. Apply the shared lowercase MIME, base64, count and size rules before launch.
+Count the serialized frame again when the peer has supplied its thread ID,
+then reserve it once. Discard echoed image URLs before buffering a frame. Do not mutate or retain caller images.
 
 ### Mapping after scope checks
 

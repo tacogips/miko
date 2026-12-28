@@ -22,7 +22,7 @@ Handle :: struct {
 }
 
 driver :: proc(options: ^Options) -> agent.Driver {
-	return agent.Driver{ctx = rawptr(options), open = open_session, prompt = prompt_turn, close = close_session}
+	return agent.Driver{ctx = rawptr(options), open = open_session, prompt = prompt_turn, close = close_session, images = image_support}
 }
 
 @(private = "file")
@@ -155,6 +155,9 @@ prompt_turn :: proc(
 	if berr.kind != .None {
 		return {}, berr
 	}
+	defer if len(input.images) != 0 {
+		mem.zero_explicit(raw_data(built.body), len(built.body))
+	}
 	if cursor {
 		r.body_cap = min(u64(CURSOR_RESPONSE_LIMIT), limits.response_bytes)
 		r.finalize = cursor_finalize
@@ -187,4 +190,13 @@ prompt_turn :: proc(
 		result.usage = r.ps.usage
 	}
 	return result, {}
+}
+
+@(private)
+image_support :: proc(ctx: rawptr, _: agent.Session_Config) -> agent.Image_Support {
+ o := (^Options)(ctx)
+ if o == nil {
+  return {reason = "HTTP image support requires vendor options"}
+ }
+ return vendor_image_support(o.vendor, resolve_limits(o.limits).request_bytes)
 }

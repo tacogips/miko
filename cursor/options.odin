@@ -125,8 +125,13 @@ blank :: proc(s: string) -> bool {
 	return true
 }
 
+IMAGE_REFUSAL :: "the Cursor CLI has no documented way to attach an image"
+
 validate_input :: proc(i: agent.Turn_Input) -> agent.Agent_Error {
-	if len(i.images) != 0 || i.output_schema_json != "" {
+	if len(i.images) != 0 {
+		return unsupported(IMAGE_REFUSAL)
+	}
+	if i.output_schema_json != "" {
 		return unsupported("unsupported cursor prompt options")
 	}
 	if i.effort_override > .Max {

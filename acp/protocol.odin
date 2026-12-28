@@ -3,7 +3,10 @@ package acp
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
+import "core:strings"
+import "core:strconv"
 import "core:unicode/utf8"
+import "../agent"
 import "../wire"
 
 FRAME_LIMIT :: 1024 * 1024
@@ -15,6 +18,10 @@ TOOL_FRAME_COUNT_LIMIT :: 65536
 OPTION_ID_LIMIT :: 256
 
 Request_Kind :: enum { Initialize, New, Load, Set_Model, Prompt }
+
+IMAGE_BLOCK_OPEN :: `{"type":"image","mimeType":"`
+IMAGE_BLOCK_DATA :: `","data":"`
+IMAGE_BLOCK_CLOSE :: `"}`
 
 // Counts JSON string bytes without allocating, stopping at the frame limit.
 json_string_size :: proc(s: string) -> int {
@@ -46,47 +53,88 @@ prompt_size :: proc(id: u64, session: string, blocks: []string) -> int {
  return n
 }
 
-// Returned frame is allocated by a and includes its terminating LF.
-encode_request :: proc(kind: Request_Kind, id: u64, session, cwd, model: string, version: u32, blocks: []string, a: mem.Allocator) -> (string, bool) {
- method: string
- params: string
+// Joins parts into one exact allocation; false only when it fails. fmt.aprintf
+// is not used for frames: it reports no error and returns truncated text.
+@(private="file")
+join :: proc(a: mem.Allocator, parts: ..string) -> (string, bool) {
+ s, err := strings.concatenate(parts, a)
+ return s, err == nil
+}
+
+// Returned frame is allocated by a and includes its terminating LF. For kinds
+// other than .Prompt, and for a .Prompt whose prompt_size fits, false means a
+// failed allocation.
+encode_request :: proc(kind: Request_Kind, id: u64, session, cwd, model: string, version: u32, blocks: []string, a: mem.Allocator, images: []agent.Image_Input = nil) -> (frame: string, ok: bool) {
+ tmp: wire.Wipe_Arena
+ wire.wipe_arena_init(&tmp, a)
+ defer wire.wipe_arena_destroy(&tmp)
+ scratch := wire.wipe_arena_allocator(&tmp)
+ id_buf, version_buf: [32]u8
+ id_s := strconv.write_uint(id_buf[:], id, 10)
+ method, params: string
  switch kind {
  case .Initialize:
   method = "initialize"
-  params = fmt.aprintf(`%s%d%s`, `{"protocolVersion":`, version, `,"clientCapabilities":{}}`, allocator = a)
+  params = join(scratch, `{"protocolVersion":`, strconv.write_uint(version_buf[:], u64(version), 10), `,"clientCapabilities":{}}`) or_return
  case .New, .Load:
   method = kind == .New ? "session/new" : "session/load"
-  cwd_json, e := json.marshal(cwd, {}, a); if e != nil { return "", false }
-  if kind == .New { params = fmt.aprintf(`%s%s%s`, `{"cwd":`, string(cwd_json), `,"mcpServers":[]}`, allocator = a) } else {
-   sid, err := json.marshal(session, {}, a); if err != nil { return "", false }
-   params = fmt.aprintf(`%s%s%s%s%s`, `{"sessionId":`, string(sid), `,"cwd":`, string(cwd_json), `,"mcpServers":[]}`, allocator = a)
+  cwd_json, e := json.marshal(cwd, {}, scratch); if e != nil { return "", false }
+  if kind == .New { params = join(scratch, `{"cwd":`, string(cwd_json), `,"mcpServers":[]}`) or_return } else {
+   sid, err := json.marshal(session, {}, scratch); if err != nil { return "", false }
+   params = join(scratch, `{"sessionId":`, string(sid), `,"cwd":`, string(cwd_json), `,"mcpServers":[]}`) or_return
   }
  case .Set_Model:
   method = "session/set_model"
-  sid, e := json.marshal(session, {}, a); if e != nil { return "", false }
-  m, err := json.marshal(model, {}, a); if err != nil { return "", false }
-  params = fmt.aprintf(`%s%s%s%s%s`, `{"sessionId":`, string(sid), `,"modelId":`, string(m), `}`, allocator = a)
+  sid, e := json.marshal(session, {}, scratch); if e != nil { return "", false }
+  m, err := json.marshal(model, {}, scratch); if err != nil { return "", false }
+  params = join(scratch, `{"sessionId":`, string(sid), `,"modelId":`, string(m), `}`) or_return
  case .Prompt:
   if prompt_size(id, session, blocks) > FRAME_LIMIT { return "", false }
-  method = "session/prompt"
-  sid, e := json.marshal(session, {}, a); if e != nil { return "", false }
-  parts, parts_err := make([dynamic]string, 0, len(blocks), a)
-  if parts_err != nil { return "", false }
+  sid, e := json.marshal(session, {}, scratch); if e != nil { return "", false }
+  // One list of borrowed parts, one exact copy of the image data.
+  list, list_err := make([dynamic]string, 0, 7 + 4*len(blocks) + 6*len(images), scratch); if list_err != nil { return "", false }
+  if _, err := append(&list, `{"jsonrpc":"2.0","id":`, id_s, `,"method":"session/prompt","params":{"sessionId":`, string(sid), `,"prompt":[`); err != nil { return "", false }
+  first := true
   for block in blocks {
-   if len(block) > FRAME_LIMIT { return "", false }
-   b, err := json.marshal(block, {}, a); if err != nil { return "", false }
-   part := fmt.aprintf(`%s%s%s`, `{"type":"text","text":`, string(b), `}`, allocator = a)
-   if len(part) == 0 { return "", false }
-   // Capacity equals len(blocks), so this append never reallocates.
-   append(&parts, part)
+   if len(images) > 0 && agent.is_blank(block) { continue }
+   b, err := json.marshal(block, {}, scratch); if err != nil { return "", false }
+   if _, err := append(&list, first ? "" : ",", `{"type":"text","text":`, string(b), `}`); err != nil { return "", false }
+   first = false
   }
-  list := ""
-  for part, i in parts { if i > 0 { list = fmt.aprintf("%s,%s", list, part, allocator = a) } else { list = part } }
-  params = fmt.aprintf(`%s%s%s%s%s`, `{"sessionId":`, string(sid), `,"prompt":[`, list, `]}`, allocator = a)
+  for img in images {
+   if _, err := append(&list, first ? "" : ",", IMAGE_BLOCK_OPEN, img.mime_type, IMAGE_BLOCK_DATA, img.data_base64, IMAGE_BLOCK_CLOSE); err != nil { return "", false }
+   first = false
+  }
+  if _, err := append(&list, "]}}\n"); err != nil { return "", false }
+  return join(a, ..list[:])
  }
- frame := fmt.aprintf("%s%d%s%s%s%s%s", `{"jsonrpc":"2.0","id":`, id, `,"method":"`, method, `","params":`, params, "}\n", allocator = a)
- if len(frame) - 1 > FRAME_LIMIT { return "", false }
- return frame, true
+ return join(a, `{"jsonrpc":"2.0","id":`, id_s, `,"method":"`, method, `","params":`, params, "}\n")
+}
+
+image_block_bytes :: proc(images: []agent.Image_Input, blocks: []string) -> int {
+ if len(images) == 0 { return 0 }
+ size := 0
+ for img in images {
+  size += len(IMAGE_BLOCK_OPEN) + len(IMAGE_BLOCK_DATA) + len(IMAGE_BLOCK_CLOSE) + len(img.mime_type) + len(img.data_base64) + 1
+ }
+ for block in blocks {
+  if !agent.is_blank(block) { return size }
+ }
+ return size - 1
+}
+
+image_prompts :: proc(body: wire.Json, version: u32) -> bool {
+ if version == 2 {
+  caps, _ := wire.json_get(body, "capabilities")
+  session, _ := wire.json_get(caps, "session")
+  prompt, _ := wire.json_get(session, "prompt")
+  image, has := wire.json_get(prompt, "image")
+  return has && image.kind == .Object
+ }
+ caps, _ := wire.json_get(body, "agentCapabilities")
+ prompt, _ := wire.json_get(caps, "promptCapabilities")
+ image, has := wire.json_get(prompt, "image")
+ return has && image.kind == .Bool && image.boolean
 }
 
 Envelope_Kind :: enum { Invalid, Reply, Call, Notification }

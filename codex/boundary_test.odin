@@ -1269,23 +1269,6 @@ fail_all_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignmen
 	return nil, .Out_Of_Memory
 }
 
-// Path helpers moved to process/path_test.odin with their code.
-@(test)
-test_base64_and_mime_helpers :: proc(t: ^testing.T) {
-	testing.expect(t, valid_base64("QUJD"))
-	testing.expect(t, valid_base64("QQ=="))
-	testing.expect(t, valid_base64("QUI="))
-	testing.expect(t, !valid_base64(""))
-	testing.expect(t, !valid_base64("QQ="))
-	testing.expect(t, !valid_base64("Q==="))
-	testing.expect(t, !valid_base64("QU-D"))
-	testing.expect(t, valid_mime("image/png"))
-	testing.expect(t, valid_mime("image/svg+xml"))
-	testing.expect(t, !valid_mime("image/"))
-	testing.expect(t, !valid_mime("/png"))
-	testing.expect(t, !valid_mime("a/b/c"))
-}
-
 @(test)
 test_thread_start_encoding :: proc(t: ^testing.T) {
 	b: Wbuf
@@ -1336,4 +1319,24 @@ test_wbuf_wipes_superseded_storage :: proc(t: ^testing.T) {
 	for i in 0 ..< 100 {
 		testing.expect_value(t, b.data[i], u8(0))
 	}
+}
+
+@(test)
+image_request_reserve_fails_closed :: proc(t: ^testing.T) {
+	h := Handle{limits = Limits{frame_bytes = DEFAULT_FRAME_BYTES}, thread_id = "s"}
+	h.core.phase = .Ready
+	// An existing queued frame survives a failed reservation.
+	prior := [1]u8{'X'}
+	h.outbox = {data = prior[:], n = len(prior), a = {procedure = fail_all_proc}}
+	input := agent.Turn_Input{prompt = "hi", images = {{mime_type = "image/png", data_base64 = "QUJD"}}}
+	_, e := prompt_turn(&h, input, 1, {}, {}, context.allocator)
+	testing.expect_value(t, e.kind, agent.Error_Kind.OutOfMemory)
+	testing.expect(t, !e.unknown_outcome && h.outbox.n == len(prior) && prior[0] == 'X' && !h.core.prompted)
+
+	count, fits := turn_frame_size("s", "", "", .Unset, input, DEFAULT_FRAME_BYTES)
+	b := Wbuf{a = context.allocator}
+	defer wb_release(&b)
+	testing.expect(t, fits && wb_reserve(&b, count) && build_turn_start(&b, "s", "", "", .Unset, input))
+	testing.expect_value(t, count, b.n)
+	testing.expect_value(t, wb_string(&b), `{"id":3,"method":"turn/start","params":{"threadId":"s","input":[{"type":"text","text":"hi"},{"type":"image","url":"data:image/png;base64,QUJD"}]}}` + "\n")
 }

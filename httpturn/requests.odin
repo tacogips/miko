@@ -113,44 +113,25 @@ gemini_target :: proc(a: mem.Allocator, base, model: string) -> (string, bool) {
 	return string(buf), at == n
 }
 
-@(private = "file")
-mime_valid :: proc(m: string) -> bool {
-	if len(m) < 7 || len(m) > 127 || m[:6] != "image/" {
-		return false
-	}
-	for i in 6 ..< len(m) {
-		b := m[i]
-		ok := (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '.' || b == '-'
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
+CURSOR_IMAGE_REFUSAL :: "Cursor API does not support images"
 
-base64_valid :: proc(s: string) -> bool {
-	if len(s) == 0 || len(s) % 4 != 0 {
-		return false
-	}
-	pad := 0
-	for i in 0 ..< len(s) {
-		b := s[i]
-		if b == '=' {
-			pad += 1
-			if pad > 2 || i < len(s) - 2 {
-				return false
-			}
-			continue
-		}
-		if pad > 0 {
-			return false
-		}
-		ok := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '/'
-		if !ok {
-			return false
-		}
-	}
-	return true
+vendor_image_support :: proc(vendor: agent.Vendor, cap: u64) -> agent.Image_Support {
+ limits := agent.default_image_limits()
+ limits.total, limits.each = cap, cap
+ #partial switch vendor {
+ case .CursorApi:
+  return {answer = .No, reason = CURSOR_IMAGE_REFUSAL}
+ case .Anthropic:
+  limits.each = min(cap, u64(agent.IMAGE_EACH_LIMIT))
+ case .OpenAi:
+  limits.each = min(cap, u64(IMAGE_LIMIT))
+  limits.other_types = true
+ case .Gemini, .OpenRouter:
+  limits.other_types = true
+ case:
+  return {reason = "HTTP vendor does not state image support"}
+ }
+ return {answer = .Yes, limits = limits}
 }
 
 @(private = "file")
@@ -208,22 +189,30 @@ build_turn :: proc(
 		return {}, invalid("model is not a safe path segment")
 	}
 	web := o.web_search
-	if o.vendor == .CursorApi && (len(input.images) > 0 || web) {
+	if o.vendor == .CursorApi && web {
 		return {}, unsupported("Cursor API does not support images or web search")
 	}
-	for img in input.images {
-		if img.local_path != "" {
-			return {}, invalid("local image paths are not accepted")
+	if len(input.images) != 0 {
+		support := vendor_image_support(o.vendor, cap)
+		if support.answer == .No {
+			return {}, unsupported(support.reason)
 		}
-		if !mime_valid(img.mime_type) || !base64_valid(img.data_base64) {
-			return {}, invalid("image needs an image MIME type and base64 data")
-		}
-		if o.vendor == .OpenAi && len(img.data_base64) > IMAGE_LIMIT {
-			return {}, invalid("encoded image exceeds 20 MiB")
+		if e := agent.check_images(input.images, support.limits, ""); e.kind != .None {
+			return {}, e
 		}
 	}
 	out: Out
 	out_init(&out, a, cap)
+	if len(input.images) != 0 {
+		// Bound escaped text and image framing before storing encoded data.
+		estimate := 8192 + 6 * (u64(len(input.prompt)) + u64(len(config.system_prompt)))
+		for img in input.images {
+			estimate += 256 + u64(len(img.data_base64))
+		}
+		if err := reserve(&out.b, int(min(estimate, cap))); err != nil {
+			return {}, {kind = .OutOfMemory}
+		}
+	}
 	base := o.grant.base
 	path := ""
 	system := config.system_prompt
@@ -262,7 +251,9 @@ build_turn :: proc(
 		out_raw(&out, ",\"type\":\"text\"}")
 		for img in input.images {
 			out_raw(&out, ",{\"source\":{\"data\":")
-			out_str(&out, img.data_base64)
+			out_byte(&out, '"')
+			out_raw(&out, img.data_base64)
+			out_byte(&out, '"')
 			out_raw(&out, ",\"media_type\":")
 			out_str(&out, img.mime_type)
 			out_raw(&out, ",\"type\":\"base64\"},\"type\":\"image\"}")
@@ -284,7 +275,9 @@ build_turn :: proc(
 		out_byte(&out, '}')
 		for img in input.images {
 			out_raw(&out, ",{\"inlineData\":{\"data\":")
-			out_str(&out, img.data_base64)
+			out_byte(&out, '"')
+			out_raw(&out, img.data_base64)
+			out_byte(&out, '"')
 			out_raw(&out, ",\"mimeType\":")
 			out_str(&out, img.mime_type)
 			out_raw(&out, "}}")

@@ -19,6 +19,7 @@ Wbuf :: struct {
 	data: []u8,
 	n:    int,
 	a:    mem.Allocator,
+	count_only: bool,
 }
 
 wb_init :: proc(b: ^Wbuf, a: mem.Allocator) {
@@ -89,6 +90,10 @@ wb_drop_front :: proc(b: ^Wbuf, off: int) {
 }
 
 wb_put :: proc(b: ^Wbuf, s: string) -> bool {
+	if b.count_only {
+		b.n += len(s)
+		return true
+	}
 	if len(s) == 0 {
 		return true
 	}
@@ -101,6 +106,10 @@ wb_put :: proc(b: ^Wbuf, s: string) -> bool {
 }
 
 wb_put_bytes :: proc(b: ^Wbuf, s: []u8) -> bool {
+	if b.count_only {
+		b.n += len(s)
+		return true
+	}
 	if len(s) == 0 {
 		return true
 	}
@@ -113,6 +122,10 @@ wb_put_bytes :: proc(b: ^Wbuf, s: []u8) -> bool {
 }
 
 wb_put_byte :: proc(b: ^Wbuf, c: u8) -> bool {
+	if b.count_only {
+		b.n += 1
+		return true
+	}
 	if !wb_reserve(b, 1) {
 		return false
 	}
@@ -208,55 +221,6 @@ effort_string :: proc(e: agent.Effort) -> (s: string, set: bool) {
 
 // --- text validation ---------------------------------------------------------------------
 // Path confinement, clean absolute paths and NUL/UTF-8 checks live in process.
-
-valid_mime :: proc(m: string) -> bool {
-	if len(m) < 3 || len(m) > 127 {
-		return false
-	}
-	slash := -1
-	for i in 0 ..< len(m) {
-		ch := m[i]
-		if ch == '/' {
-			if slash >= 0 || i == 0 || i == len(m) - 1 {
-				return false
-			}
-			slash = i
-			continue
-		}
-		ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-		      ch == '.' || ch == '+' || ch == '-' || ch == '_'
-		if !ok {
-			return false
-		}
-	}
-	return slash > 0
-}
-
-// valid_base64 is strict RFC 4648 with padding and no whitespace.
-valid_base64 :: proc(s: string) -> bool {
-	n := len(s)
-	if n == 0 || n % 4 != 0 {
-		return false
-	}
-	pad := 0
-	for i in 0 ..< n {
-		ch := s[i]
-		switch {
-		case (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '+' || ch == '/':
-			if pad > 0 {
-				return false
-			}
-		case ch == '=':
-			if i < n - 2 {
-				return false
-			}
-			pad += 1
-		case:
-			return false
-		}
-	}
-	return pad <= 2
-}
 
 has_line_break :: proc(s: string) -> bool {
 	for i in 0 ..< len(s) {
@@ -421,27 +385,10 @@ validate_turn :: proc(input: agent.Turn_Input, root: string, frame_cap: u64, scr
 			return make_error(.InvalidParams, 0, "output schema must be one JSON object")
 		}
 	}
-	total := u64(len(input.prompt))
-	for img in input.images {
-		if !valid_mime(img.mime_type) {
-			return make_error(.InvalidParams, 0, "invalid image MIME type")
-		}
-		if img.local_path != "" {
-			if !process.path_confined(img.local_path, root) {
-				return make_error(.InvalidParams, 0, "image path must be inside the workspace")
-			}
-			total += u64(len(img.local_path))
-		} else {
-			if !valid_base64(img.data_base64) {
-				return make_error(.InvalidParams, 0, "invalid base64 image data")
-			}
-			total += u64(len(img.data_base64))
-		}
-		if total >= frame_cap {
-			return make_error(.InvalidParams, 0, "request exceeds the frame limit")
-		}
+	if e := agent.check_images(input.images, image_limits(frame_cap), root); e.kind != .None {
+		return e
 	}
-	if total >= frame_cap {
+	if !turn_input_fits(input, frame_cap) {
 		return make_error(.InvalidParams, 0, "request exceeds the frame limit")
 	}
 	return agent.Agent_Error{}
@@ -525,4 +472,25 @@ put_escaped :: proc(b: ^Wbuf, s: string) -> bool {
 		}
 	}
 	return true
+}
+
+turn_input_fits :: proc(input: agent.Turn_Input, frame_cap: u64) -> bool {
+ total := u64(len(input.prompt))
+ for img in input.images {
+  total += u64(len(img.local_path) if img.local_path != "" else len(img.data_base64))
+ }
+ return total < frame_cap
+}
+
+#assert(6 * (3 * DEFAULT_FRAME_BYTES) + 8192 < max(i32))
+
+// Count the real frame with the same encoder used for writing. The cheap
+// minimum bounds keep the count within int even before peer negotiation.
+turn_frame_size :: proc(thread, system, model: string, effort: agent.Effort, input: agent.Turn_Input, cap: u64) -> (int, bool) {
+ if !turn_input_fits(input, cap) || u64(len(system)) >= cap || u64(len(input.output_schema_json)) >= cap || len(model) > agent.MODEL_LIMIT {
+  return 0, false
+ }
+ count := Wbuf{count_only = true}
+ _ = build_turn_start(&count, thread, system, model, effort, input)
+ return count.n, u64(count.n) <= cap
 }

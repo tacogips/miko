@@ -463,7 +463,7 @@ main :: proc() {
 		{"signal_after_result", .Process, -9},
 	}
 	for row in rows {
-		r := execute({scenario = row.scenario})
+		r := execute({scenario = row.scenario, timeout_ms = 60_000})
 		fail_unknown(r, row.kind, row.scenario)
 		if row.code != 0 {
 			expect(r.out.err.code == row.code, "exit status preserved")
