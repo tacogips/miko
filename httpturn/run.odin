@@ -19,6 +19,10 @@ Finalize_Proc :: #type proc(r: ^Run) -> bool
 
 Run :: struct {
 	o:           ^Options,
+	clock:       Clock,
+	deadline_ms: u64,
+	grant_ctx:   rawptr,
+	revoked:     proc(ctx: rawptr) -> bool,
 	mode:        Mode,
 	limits:      Limits,
 	s:           Settle,
@@ -36,6 +40,8 @@ Run :: struct {
 	stop_reason: string, // static literal
 	body:        [dynamic]u8, // buffered response
 	body_cap:    u64,
+	require_200: bool,
+	typed:       bool,
 	out_total:   u64, // text and thinking bytes together
 	latched:     Stop,
 	oom:         bool,
@@ -45,12 +51,19 @@ Run :: struct {
 }
 
 run_init :: proc(r: ^Run, o: ^Options, mode: Mode, limits: Limits, cancel: agent.Cancel, sink: agent.Event_Sink, a: mem.Allocator) {
+	run_storage_init(r, mode, limits, cancel, a)
+	r.o = o
+	r.clock, r.deadline_ms = o.clock, o.deadline_ms
+	r.grant_ctx, r.revoked = o.grant.ctx, o.grant.revoked
+	r.sink = sink
+}
+
+@(private)
+run_storage_init :: proc(r: ^Run, mode: Mode, limits: Limits, cancel: agent.Cancel, a: mem.Allocator) {
 	r^ = Run {
-		o      = o,
 		mode   = mode,
 		limits = limits,
 		cancel = cancel,
-		sink   = sink,
 		a      = a,
 	}
 	wire.wipe_arena_init(&r.frames, a)
@@ -82,9 +95,9 @@ poll_stop :: proc(r: ^Run) -> Stop {
 	}
 	if r.cancel.requested != nil && r.cancel.requested(r.cancel.ctx) {
 		r.latched = .Cancelled
-	} else if g := r.o.grant; g.revoked != nil && g.revoked(g.ctx) {
+	} else if r.revoked != nil && r.revoked(r.grant_ctx) {
 		r.latched = .Revoked
-	} else if r.o.clock.now_ms != nil && r.o.clock.now_ms(r.o.clock.ctx) >= r.o.deadline_ms {
+	} else if r.clock.now_ms != nil && r.clock.now_ms(r.clock.ctx) >= r.deadline_ms {
 		r.latched = .Expired
 	}
 	return r.latched
@@ -233,7 +246,7 @@ recv_head :: proc(ctx: rawptr, status: u16) -> bool {
 	if stopped(r, true) {
 		return false
 	}
-	if status >= 200 && status < 300 {
+	if status >= 200 && status < 300 && (!r.require_200 || status == 200) {
 		return !step(r, .Head, true, status).stop
 	}
 	step(r, .Bad_Status, true, status)
@@ -266,7 +279,7 @@ recv_bytes :: proc(ctx: rawptr, chunk: []u8) -> bool {
 			return fail_frame(r)
 		}
 	case .Buffered:
-		if u64(len(r.body)) + u64(len(chunk)) > r.body_cap {
+		if u64(len(chunk)) > r.body_cap - u64(len(r.body)) {
 			return fail_frame(r)
 		}
 		if _, err := append(&r.body, ..chunk); err != nil {
@@ -284,6 +297,11 @@ conclude :: proc(r: ^Run, res: Send_Result) {
 		return
 	}
 	wrote := res.possible_write
+	// Typed hosts can observe a stop before returning a transport termination.
+	if r.typed && r.latched != .None {
+		step(r, stop_input(r.latched), wrote)
+		return
+	}
 	switch res.end {
 	case .Eof:
 		if stopped(r, wrote) {
@@ -315,19 +333,32 @@ conclude :: proc(r: ^Run, res: Send_Result) {
 
 // Admits and dispatches at most one send. A pending stop or a refused admission
 // leaves the send count at zero.
-run_send :: proc(r: ^Run, req: Request) {
+@(private)
+run_admit :: proc(r: ^Run) -> (Control, Receiver, bool) {
 	if stopped(r, false) {
-		return
+		return {}, {}, false
 	}
-	step(r, .Admit, false)
+	if step(r, .Admit, false).stop {
+		return {}, {}, false
+	}
 	r.sends += 1
-	res := r.o.transport.send(
-		r.o.transport.ctx,
-		req,
-		Control{ctx = r, deadline_ms = r.o.deadline_ms, idle_ms = IDLE_MS, stop = control_stop},
-		Receiver{ctx = r, head = recv_head, bytes = recv_bytes},
-	)
-	conclude(r, res)
+	return Control{ctx = r, deadline_ms = r.deadline_ms, idle_ms = IDLE_MS, stop = control_stop},
+		Receiver{ctx = r, head = recv_head, bytes = recv_bytes}, true
+}
+
+run_send :: proc(r: ^Run, req: Request) {
+	control, receiver, admitted := run_admit(r)
+	if admitted {
+		conclude(r, r.o.transport.send(r.o.transport.ctx, req, control, receiver))
+	}
+}
+
+@(private)
+run_typed_send :: proc(r: ^Run, transport: Typed_Transport, req: Typed_Request) {
+	control, receiver, admitted := run_admit(r)
+	if admitted {
+		conclude(r, transport.send(transport.ctx, req, control, receiver))
+	}
 }
 
 // Refuses a run that failed validation before any send.

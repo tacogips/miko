@@ -315,3 +315,27 @@ outcome := agent.run_turn(driver, config, input, sink, cancel, allocator)
   `Options.web_search`.
 - Live provider compatibility has not been validated. The offline suite uses a
   synthetic transport. Run `mise run test:httpturn` and `mise run verify:packages`.
+
+### Typed HTTP operations
+
+Hosts can call `httpturn.system_one` for TypeSafe System One decisions and
+`httpturn.extract` for OpenRouter text and list extraction. Each call takes
+`Typed_Options` with a separately issued `Typed_Grant`, a synchronous
+`Typed_Transport`, a monotonic clock and an absolute deadline.
+
+| Grant operation | Provider | Exact base path | Appended path |
+| --- | --- | --- | --- |
+| `SystemOne` | `typesafe` | `/v1` | `/systemone` |
+| `Extractions` | `openrouter` | `/api` | `/alpha/extractions` |
+
+Both operations accept one complete bounded JSON response. Extraction spans
+use Unicode scalar offsets with an exclusive end, and every located value is
+checked against the original input. Release successful results with
+`free_system_one` or `free_extraction` using the supplied allocator. Extraction
+also returns an owned result on `.Refused` so the caller can inspect the
+validated answers and refusal keys.
+
+The [offline Odin example](httpturn/tests/typed/main.odin) issues both grants,
+uses both APIs and frees their results. The host transport owns authorization
+and must set `typesafe-danger-zone-images: true` when
+`Typed_Request.image_header` is true.
