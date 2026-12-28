@@ -24,6 +24,23 @@ Legacy Grant has no operation field. The consumer sets Options.operation
 after constructing the grant. A new OpenRouter path selected by that flag
 alone would implicitly authorize extraction on existing accounts.
 
+### Implementation review regression
+
+At `5009d44fc042f11381ca23406806574d63c1a82b` the reviewer ran
+`python3 -B tests/custom_models/check_names.py .` and reported exit 1.
+The production scanner flags both the header comment at typed_post.odin:32
+and the proposed provider literal at line 69. It scans comments as well as
+strings. Preserve the scanner, its mutation controls and the full test gate.
+
+Use `systemone` as the exact host grant identifier for the direct service.
+This local identifier is independent of the vendor's DNS name, HTTP header
+and model. Replace the provisional grant spelling in typed_post.odin,
+typed_http_test.odin, tests/typed/main.odin (all under httpturn) and the
+README grant table. Describe image_header in production comments as the
+System One image opt-in and keep the exact header spelling in the README
+and this document. No changes to the host's wire contract, existing model
+fixtures, legacy identifiers, validation, settlement or ownership rules.
+
 ## Boundary and authority invariant
 
 Keep one httpturn package with only agent and wire as project dependencies.
@@ -39,7 +56,7 @@ Require the complete matching row before constructing a target.
 
 | Entry | Grant operation | Provider | Entire base path | Appended path |
 | --- | --- | --- | --- | --- |
-| system_one | SystemOne | typesafe | /v1 | /systemone |
+| system_one | SystemOne | systemone | /v1 | /systemone |
 | extract | Extractions | openrouter | /api | /alpha/extractions |
 
 Require classify_base to match the explicit nonzero class and compare the
@@ -262,7 +279,15 @@ isolated consumer and all chat, image, Decisions, proof and replay checks.
    after overwriting input and resetting scratch. Fail each allocation in
    turn through success and refusal, check cleanup and free cleared results
    again with bad-memory failures enabled.
-5. Verification on the sealed SHA runs `mise run verify:packages test:httpturn`.
+5. With the System One fixture, assert provider `systemone` on the captured
+   request, operation SystemOne, unchanged target, bytes and image flag.
+   Change only the grant provider to each of `typesafe`, `SystemOne`,
+   `openrouter` and the empty string. Require InvalidRequest/InvalidConfig
+   and zero sends for each. Reject `systemone` on Extractions the same way.
+   Keep the positive extraction provider `openrouter`. Require
+   `python3 -B tests/custom_models/check_names.py .` to exit 0 with zero
+   findings on the revised implementation.
+6. Verification on the sealed SHA runs `mise run verify:packages test:httpturn`.
    Record final exit status and complete log path under .raven for each run.
    The coordinator owns full `mise run test`. No optimized builds or workflow
    changes in this slice. This design records expectations only.
