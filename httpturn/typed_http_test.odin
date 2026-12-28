@@ -55,7 +55,7 @@ extraction_fixture :: proc(f: ^Typed_Fixture) -> Extraction_Request {
 Typed_Host :: struct {
 	t: ^testing.T,
 	reply: string,
-	expected_body, expected_target: string,
+	expected_body, expected_target, expected_provider: string,
 	expected_request_len: int,
 	check_image, expected_image: bool,
 	expected_operation: Typed_Operation,
@@ -96,7 +96,7 @@ typed_cancelled :: proc(ctx: rawptr) -> bool {
 typed_options :: proc(h: ^Typed_Host, operation: Typed_Operation) -> Typed_Options {
 	provider, base := "openrouter", "https://openrouter.ai/api"
 	if operation == .SystemOne {
-		provider, base = "typesafe", "https://api.typesafe.ai/v1"
+		provider, base = "systemone", "https://api.typesafe.ai/v1"
 	}
 	return {
 		grant = {operation, provider, base, .Public, h, typed_revoked},
@@ -136,6 +136,9 @@ typed_fake_send :: proc(ctx: rawptr, req: Typed_Request, control: Control, recei
 	testing.expect_value(h.t, control.deadline_ms, u64(10))
 	if h.expected_operation != .None {
 		testing.expect_value(h.t, req.operation, h.expected_operation)
+	}
+	if h.expected_provider != "" {
+		testing.expect_value(h.t, req.provider, h.expected_provider)
 	}
 	if h.expected_target != "" {
 		testing.expect_value(h.t, req.target, h.expected_target)
@@ -207,6 +210,7 @@ typed_system_one_wire :: proc(t: ^testing.T) {
 		h := Typed_Host{
 			t = t, reply = SYSTEM_REPLY, split = split, status = 200,
 			expected_target = "https://api.typesafe.ai/v1/systemone", expected_body = SYSTEM_BODY,
+			expected_provider = "systemone",
 			check_image = true, expected_image = true, expected_operation = .SystemOne,
 		}
 		o := typed_options(&h, .SystemOne)
@@ -246,6 +250,7 @@ typed_extraction_wire :: proc(t: ^testing.T) {
 		h := Typed_Host{
 			t = t, reply = EXTRACTION_REPLY, split = split, status = 200, bytewise = split == 0,
 			expected_target = "https://openrouter.ai/api/alpha/extractions", expected_body = EXTRACTION_BODY,
+			expected_provider = "openrouter",
 			check_image = true, expected_operation = .Extractions,
 		}
 		o := typed_options(&h, .Extractions)
@@ -618,6 +623,28 @@ typed_call :: proc(
 	}
 	free_extraction(&r, a)
 	return err
+}
+
+@(test)
+typed_grant_provider_must_match_exactly :: proc(t: ^testing.T) {
+	f: Typed_Fixture
+	typed_fixture(&f)
+	h := Typed_Host{t = t, status = 200, reply = SYSTEM_TEXT_REPLY}
+	for provider in ([?]string{"typesafe", "SystemOne", "openrouter", ""}) {
+		o := typed_options(&h, .SystemOne)
+		o.grant.provider = provider
+		err := typed_call(&o, .SystemOne, &f, {}, context.allocator)
+		testing.expectf(t, err.kind == .InvalidRequest && err.request == .InvalidConfig,
+			"provider %q: %v", provider, err)
+		testing.expect_value(t, h.sends, 0)
+	}
+
+	h.reply = EXTRACTION_REPLY
+	o := typed_options(&h, .Extractions)
+	o.grant.provider = "systemone"
+	err := typed_call(&o, .Extractions, &f, {}, context.allocator)
+	testing.expect(t, err.kind == .InvalidRequest && err.request == .InvalidConfig)
+	testing.expect_value(t, h.sends, 0)
 }
 
 @(test)

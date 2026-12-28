@@ -16,7 +16,7 @@ main :: proc() {
 	// A sample host with two explicitly issued grants and a synthetic send.
 	system_options := ht.Typed_Options{
 		grant = {
-			operation = .SystemOne, provider = "typesafe",
+			operation = .SystemOne, provider = "systemone",
 			base = "https://api.typesafe.ai/v1", class = .Public, revoked = live,
 		},
 		transport = {send = send},
@@ -60,10 +60,12 @@ send :: proc(_: rawptr, req: ht.Typed_Request, control: ht.Control, receiver: ht
 	case .None:
 		return {end = .Failure}
 	case .SystemOne:
+		assert(req.provider == "systemone")
 		assert(req.target == "https://api.typesafe.ai/v1/systemone" && !req.image_header)
 		assert(string(req.body) == `{"assets":{},"model":"m","questions":{"ok":{"instructions":"Ready?","type":"noul"}},"state":"ready"}`)
 		reply = `{"model":"resolved","answers":{"ok":{"type":"noul","noul":0.9}}}`
 	case .Extractions:
+		assert(req.provider == "openrouter")
 		assert(req.target == "https://openrouter.ai/api/alpha/extractions" && !req.image_header)
 		assert(string(req.body) == `{"model":"other/model","state":"a東京","fields":{"place":{"type":"text"}}}`)
 		reply = `{"model":"other/model","answers":{"place":{"type":"text","value":"東京","span":[1,3]}},"usage":{"input_tokens":0,"output_tokens":0}}`

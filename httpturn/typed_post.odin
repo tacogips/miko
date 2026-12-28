@@ -29,9 +29,9 @@ Typed_Options :: struct {
 	limits: Limits,
 }
 
-// The method is POST. The host sets typesafe-danger-zone-images: true only
-// when image_header is true and applies authorization out of band. All
-// borrowed data is valid only during send.
+// The method is POST. The host sends the System One image opt-in only when
+// image_header is true and applies authorization out of band. All borrowed
+// data is valid only during send.
 Typed_Request :: struct {
 	operation: Typed_Operation,
 	provider: string,
@@ -66,7 +66,7 @@ typed_route :: proc(o: ^Typed_Options, operation: Typed_Operation) -> (Post_Rout
 	route: Post_Route
 	switch operation {
 	case .SystemOne:
-		route = {"typesafe", "/v1", "/systemone"}
+		route = {"systemone", "/v1", "/systemone"}
 	case .Extractions:
 		route = {"openrouter", "/api", "/alpha/extractions"}
 	case .None:

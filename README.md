@@ -325,7 +325,7 @@ Hosts can call `httpturn.system_one` for TypeSafe System One decisions and
 
 | Grant operation | Provider | Exact base path | Appended path |
 | --- | --- | --- | --- |
-| `SystemOne` | `typesafe` | `/v1` | `/systemone` |
+| `SystemOne` | `systemone` | `/v1` | `/systemone` |
 | `Extractions` | `openrouter` | `/api` | `/alpha/extractions` |
 
 Both operations accept one complete bounded JSON response. Extraction spans
