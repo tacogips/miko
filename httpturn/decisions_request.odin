@@ -552,4 +552,3 @@ write_request :: proc(o: ^Out, req: Decisions_Request, tmp: mem.Allocator, syste
 	out_byte(o, '}')
 	return out_ok(o)
 }
-
