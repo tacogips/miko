@@ -48,8 +48,9 @@ TOOL_TAIL :: [?]string{
 	"--no-session-persistence",
 }
 
-ARGS_MAX :: 16
-#assert(len(FIXED_ARGS) <= ARGS_MAX)
+ARGS_MAX :: 18
+#assert(len(FIXED_ARGS)+1 <= ARGS_MAX)
+#assert(len(TOOL_HEAD)+4+len(TOOL_TAIL)+1 <= ARGS_MAX)
 
 // The permission mode a level requests, and that the init record must report.
 // .Locked keeps the mode already in FIXED_ARGS.
@@ -68,9 +69,10 @@ permission_mode :: proc(access: agent.Access_Level) -> string {
 }
 
 // fixed_args is the only source of the fixed part of the argument vector.
-fixed_args :: proc(access: agent.Access_Level, out: ^[ARGS_MAX]string) -> int {
+fixed_args :: proc(access: agent.Access_Level, out: ^[ARGS_MAX]string, conversation: Conversation_Options = {}) -> int {
 	n := 0
 	add :: proc(out: ^[ARGS_MAX]string, n: ^int, values: ..string) {
+		assert(len(values) <= len(out^) - n^)
 		for value in values {
 			out[n^] = value
 			n^ += 1
@@ -79,16 +81,20 @@ fixed_args :: proc(access: agent.Access_Level, out: ^[ARGS_MAX]string) -> int {
 	if access == .Locked || access > .DangerFullAccess {
 		locked := FIXED_ARGS
 		add(out, &n, ..locked[:])
-		return n
+	} else {
+		head := TOOL_HEAD
+		tail := TOOL_TAIL
+		add(out, &n, ..head[:])
+		add(out, &n, "--permission-mode", permission_mode(access))
+		if access != .DangerFullAccess {
+			add(out, &n, "--setting-sources", "")
+		}
+		add(out, &n, ..tail[:])
 	}
-	head := TOOL_HEAD
-	tail := TOOL_TAIL
-	add(out, &n, ..head[:])
-	add(out, &n, "--permission-mode", permission_mode(access))
-	if access != .DangerFullAccess {
-		add(out, &n, "--setting-sources", "")
+	if conversation.mode != .Ephemeral {
+		n -= 1 // --no-session-persistence is the last argument of each profile
+		if conversation.mode == .Resume {add(out, &n, "--resume", conversation.resume_id)}
 	}
-	add(out, &n, ..tail[:])
 	return n
 }
 
@@ -314,9 +320,9 @@ Layout :: struct {
 
 // argv_layout sizes the argument vector. model_len 0 omits the --model pair;
 // medium adds exactly the --effort medium pair.
-argv_layout :: proc(exe_len, model_len: int, medium: bool, access: agent.Access_Level = .Locked) -> Layout {
+argv_layout :: proc(exe_len, model_len: int, medium: bool, access: agent.Access_Level = .Locked, conversation: Conversation_Options = {}) -> Layout {
 	fixed: [ARGS_MAX]string
-	count := fixed_args(access, &fixed)
+	count := fixed_args(access, &fixed, conversation)
 	l := Layout{entries = 1 + count, bytes = exe_len + 1 + size_of(cstring)}
 	for arg in fixed[:count] {
 		l.bytes += len(arg) + 1 + size_of(cstring)
@@ -334,14 +340,14 @@ argv_layout :: proc(exe_len, model_len: int, medium: bool, access: agent.Access_
 }
 
 // argv_entries is the number of argv entries (excluding the terminator).
-argv_entries :: proc(with_model: bool, medium := false, access: agent.Access_Level = .Locked) -> int {
-	return argv_layout(0, 1 if with_model else 0, medium, access).entries
+argv_entries :: proc(with_model: bool, medium := false, access: agent.Access_Level = .Locked, conversation: Conversation_Options = {}) -> int {
+	return argv_layout(0, 1 if with_model else 0, medium, access, conversation).entries
 }
 
 // argv_storage_bytes is the storage of the argument vector. model_len 0 omits
 // the --model pair.
-argv_storage_bytes :: proc(exe_len, model_len: int, medium := false, access: agent.Access_Level = .Locked) -> int {
-	return argv_layout(exe_len, model_len, medium, access).bytes
+argv_storage_bytes :: proc(exe_len, model_len: int, medium := false, access: agent.Access_Level = .Locked, conversation: Conversation_Options = {}) -> int {
+	return argv_layout(exe_len, model_len, medium, access, conversation).bytes
 }
 
 // build_argv assembles argv (argv[0] is the executable path). The selected
@@ -354,7 +360,11 @@ build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cst
 	if medium && (model == "" || model != h.model) {
 		return nil, make_error(.InvalidParams, 0, "medium effort requires the configured model")
 	}
-	layout := argv_layout(len(string(h.exe)), len(model), medium, h.access)
+	conversation := Conversation_Options{h.conversation, string(h.resume_id)}
+	if !valid_conversation(conversation) {
+		return nil, make_error(.InvalidParams, 0, "invalid driver options")
+	}
+	layout := argv_layout(len(string(h.exe)), len(model), medium, h.access, conversation)
 	entries := layout.entries
 	if entries + h.env_count > process.ARG_ENV_ENTRY_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "too many arguments")
@@ -370,8 +380,13 @@ build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cst
 	vec[n] = h.exe
 	n += 1
 	fixed: [ARGS_MAX]string
-	count := fixed_args(h.access, &fixed)
-	for arg in fixed[:count] {
+	count := fixed_args(h.access, &fixed, conversation)
+	for arg,i in fixed[:count] {
+		if conversation.mode == .Resume && i == count-1 {
+			vec[n] = h.resume_id
+			n += 1
+			continue
+		}
 		cs, ok := process.to_cstr(arg, a)
 		if !ok {
 			return nil, make_error(.OutOfMemory, 0, "")

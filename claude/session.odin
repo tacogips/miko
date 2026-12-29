@@ -20,6 +20,8 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	if h == nil || h.closed || h.busy {
 		return agent.Turn_Result{}, make_error(.Internal, 0, "invalid session handle")
 	}
+	wire.wipe_string(h.observed_id)
+	h.observed_id = ""
 	h.busy = true
 	defer h.busy = false
 	if cancel_requested(cancel) {
@@ -137,9 +139,11 @@ run_attempt :: proc(h: ^Handle, req: []u8, argv: [^]cstring, model: string, atte
 	err = agent.tool_ledger_error(&r.tools, err)
 	if err.kind == .None {
 		result.tools = r.tools.counts
+		if h.conversation != .Ephemeral {h.observed_id = r.session_id}
 	} else {
 		// A failed turn returns nothing, so the retained answer text is wiped.
 		wire.wipe_string(r.result_text)
+		if h.conversation != .Ephemeral {wire.wipe_string(r.session_id)}
 	}
 	return result, err
 }

@@ -75,13 +75,13 @@ run = '''
 set -eu
 mkdir -p .raven
 work="$RAVEN_RUN_DIR"
-mkdir "$work/ok" "$work/ignore_term" "$work/effort_medium"
+mkdir "$work/ok" "$work/ignore_term" "$work/effort_medium" "$work/conversation_create" "$work/conversation_resume" "$work/conversation_missing" "$work/conversation_conflict" "$work/conversation_wrong"
 odin build claude/tests/fixture -vet -out:"$work/claude-fixture"
 modes=$(python3 -B scripts/check_modes.py modes)
 for mode in $modes; do
   odin test claude -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/claude-tests"
   odin build tests/process -vet -o:"$mode" -out:"$work/consumer"
-  python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/claude-fixture" "$work/ok" "$work/ignore_term" "$work/effort_medium"
+  python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/claude-fixture" "$work/ok" "$work/ignore_term" "$work/effort_medium" "$work/conversation_create" "$work/conversation_resume" "$work/conversation_missing" "$work/conversation_conflict" "$work/conversation_wrong"
 done
 '''
 
