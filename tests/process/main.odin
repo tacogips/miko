@@ -10,7 +10,7 @@ main :: proc() {
 	cfg := a.default_config(.ClaudeCode)
 	cfg.executable = os.args[1]
 	cfg.env = []a.Env_Entry{{"PATH","/usr/bin:/bin"}}
-	assert(len(os.args) == 5)
+	assert(len(os.args) == 10)
 	// Handle-free prompt admission as a consumer calls it, with an 8 MiB cap.
 	{
 		size, fits := c.request_bytes("hello", "", 8 * 1024 * 1024)
@@ -56,4 +56,20 @@ main :: proc() {
 			assert(time.tick_since(start) >= 1500*time.Millisecond)
 		}
 	}
+	// Continuation passes only a separate, verified argument. The protocol
+	// fixture checks both argv and the successful result event.
+	for scenario,i in os.args[5:] {
+		cfg.working_dir = scenario
+		options.conversation = {.Create,""}
+		if i == 1 || i == 4 {options.conversation = {.Resume,"sess-1"}}
+		out := a.run_turn(c.driver(&options),cfg,{prompt="hello"},{},{},context.allocator)
+		defer a.free_outcome(&out,context.allocator)
+		assert(out.close_error.kind == .None && out.attempts == 1)
+		if i <= 1 {
+			assert(out.err.kind == .None && out.result.vendor_session_id == "sess-1" && out.result.result_text == "Hello")
+		} else {
+			assert(out.err.kind == .Protocol && out.result.vendor_session_id == "")
+		}
+	}
+
 }

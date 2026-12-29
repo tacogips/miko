@@ -114,7 +114,11 @@ check_argv :: proc(name: string) {
 	if medium {
 		expected_model = "claude-test-1"
 	}
+	create := name == "conversation_create" || name == "conversation_missing" || name == "conversation_conflict"
+	resume := name == "conversation_resume" || name == "conversation_wrong"
 	want := len(FIXED) + 1
+	if create {want -= 1}
+	if resume {want += 1}
 	if expected_model != "" {
 		want += 2
 	}
@@ -124,11 +128,14 @@ check_argv :: proc(name: string) {
 	if len(args) != want || len(args[0]) == 0 || args[0][0] != '/' {
 		exit(97)
 	}
-	for item, i in FIXED {
+	fixed := FIXED
+	count := len(fixed) - int(create || resume)
+	for item, i in fixed[:count] {
 		if args[i + 1] != item {
 			exit(97)
 		}
 	}
+	if resume && (args[count+1] != "--resume" || args[count+2] != "sess-1") {exit(97)}
 	if expected_model != "" {
 		at := want - 2
 		if medium {
@@ -243,6 +250,16 @@ main :: proc() {
 	switch name {
 	case "ok", "model", "model_override", "system_unicode", "effort_medium", "effort_medium_same_override":
 		normal_flow()
+	case "conversation_create", "conversation_resume":
+		normal_flow()
+	case "conversation_missing":
+		line(F_INIT)
+		line(`{"type":"result","subtype":"success","result":"missing ID"}`)
+	case "conversation_conflict":
+		line(F_INIT)
+		line(`{"type":"result","subtype":"success","session_id":"different","result":"conflicting ID"}`)
+	case "conversation_wrong":
+		line(`{"type":"result","subtype":"success","session_id":"different","result":"wrong ID"}`)
 	case "chunky":
 		text := F_INIT + "\n" + F_THINK + "\n" + F_HEL + "\n" + F_LO + "\n" + F_ASSISTANT + "\n" + F_RESULT + "\n"
 		data := transmute([]u8)string(text)

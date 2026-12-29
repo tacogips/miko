@@ -219,3 +219,24 @@ prompt_rejects_unsupported_input_before_spawn :: proc(t: ^testing.T) {
 	testing.expect_value(t, drv.close(h, a).kind, agent.Error_Kind.None)
 	testing.expect_value(t, drv.close(h, a).kind, agent.Error_Kind.Internal) // handle invalidated
 }
+
+@(test)
+conversation_modes_validate_before_open :: proc(t: ^testing.T) {
+	long: [257]u8
+	for &b in long {b = 'a'}
+	testing.expect(t,valid_conversation_id(string(long[:256])))
+	testing.expect(t,!valid_conversation_id(string(long[:])))
+	cfg := agent.default_config(.ClaudeCode)
+	cfg.executable = "/usr/bin/true"
+	cfg.working_dir = "/tmp"
+	cfg.env = []agent.Env_Entry{{"PATH","/usr/bin:/bin"}}
+	for mode in ([?]Conversation_Options{
+		{.Ephemeral,"present"},{.Create,"present"},{.Resume,""},{.Resume,"--flag"},
+		{.Resume,"id with space"},{.Resume,"id\x00suffix"},{.Resume,string(long[:])},
+	}) {
+		opts := Options{conversation=mode}
+		drv := driver(&opts)
+		h, err := drv.open(drv.ctx,cfg,{},context.temp_allocator)
+		testing.expect(t,h == nil && err.kind == .InvalidParams)
+	}
+}

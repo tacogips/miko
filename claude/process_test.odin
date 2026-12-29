@@ -547,3 +547,22 @@ process_medium_effort_argv_and_override_rules :: proc(t: ^testing.T) {
 		result_destroy(&r)
 	}
 }
+
+@(test)
+process_checks_successful_conversation_event :: proc(t: ^testing.T) {
+	for scenario,i in ([?]string{"conversation_create","conversation_resume","conversation_missing","conversation_conflict","conversation_wrong"}) {
+		setup, ok := fixture_setup(t,scenario)
+		if !ok {return}
+		opts := FAST
+		opts.conversation = {.Create,""}
+		if i == 1 || i == 4 {opts.conversation = {.Resume,"sess-1"}}
+		result: Result
+		defer result_destroy(&result)
+		run(&result,config_for(setup),{prompt="hello"},&opts)
+		if i <= 1 {
+			testing.expect(t,result.out.err.kind == .None && result.out.result.vendor_session_id == "sess-1")
+		} else {
+			testing.expect(t,result.out.err.kind == .Protocol && result.out.result.vendor_session_id == "")
+		}
+	}
+}

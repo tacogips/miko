@@ -154,3 +154,24 @@ tool_level_rejects_bad_tool_records :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.run.failure.code, i64(6))
 	fed_destroy(&f)
 }
+
+@(test)
+conversation_argv_preserves_all_access_switches :: proc(t: ^testing.T) {
+	for level in agent.Access_Level {
+		base, create, resume: [ARGS_MAX]string
+		n := fixed_args(level,&base)
+		c := fixed_args(level,&create,{.Create,""})
+		opts := Conversation_Options{.Resume,"opaque-1"}
+		r := fixed_args(level,&resume,opts)
+		testing.expect(t,c == n-1 && r == n+1)
+		for i in 0..<c {
+			testing.expect_value(t,create[i],base[i])
+			testing.expect_value(t,resume[i],base[i])
+		}
+		testing.expect(t,resume[r-2] == "--resume" && resume[r-1] == opts.resume_id)
+		layout := argv_layout(4,0,false,level,opts)
+		bytes := 5 + 2*size_of(cstring)
+		for arg in resume[:r] {bytes += len(arg)+1+size_of(cstring)}
+		testing.expect(t,layout.entries == r+1 && layout.bytes == bytes)
+	}
+}
