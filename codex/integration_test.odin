@@ -1015,6 +1015,8 @@ Audit :: struct {
     flipped, released, ack, timed_out: bool,
     mode: string,
     last: int,
+    settle_marker: cstring,
+    expire_after_receipt: bool,
 }
 audit_spawn :: proc(ctx: rawptr, pid: c.int) {
     record_pid(&(^Audit)(ctx).pid, pid)
@@ -1043,6 +1045,25 @@ audit_close :: proc(hp: rawptr, alloc: mem.Allocator) -> agent.Agent_Error {
     a.released = !process.stdin_open(&h.child) && !process.stdout_open(&h.child) && h.reap_ok && h.closed && len(h.early)==0 && h.early_bytes==0 && h.rejects==0 && core_safe(&h.core)
     return e
 }
+audit_open :: proc(ctx: rawptr, cfg: agent.Session_Config, cancel: agent.Cancel, alloc: mem.Allocator) -> (rawptr, agent.Agent_Error) {
+    handle, err := open_session(ctx, cfg, cancel, alloc)
+    if err.kind == .None {
+        h := (^Handle)(handle)
+        a := (^Audit)(h.hook_ctx)
+        if a.settle_marker != nil { h.settle_limit_probe = audit_settle_limit }
+    }
+    return handle, err
+}
+audit_settle_limit :: proc(h: ^Handle) -> u64 {
+    a := (^Audit)(h.hook_ctx)
+    receipt: posix.stat_t
+    if a.expire_after_receipt && posix.stat(a.settle_marker, &receipt) == .OK {
+        return process.now_ms()
+    }
+    // The bounded real turn deadline remains in force. The synthetic peer
+    // signals it actually received the denial before the timeout is sampled.
+    return max(u64)
+}
 audit_case :: proc(t: ^testing.T, name: string, mode := "accept") {
     s, ok := setup_scenario(t, name)
     if !ok {return}
@@ -1055,9 +1076,14 @@ audit_case :: proc(t: ^testing.T, name: string, mode := "accept") {
     marker, _ := strings.clone_to_cstring(strings.concatenate({s.cwd,"/denied.ok"},context.temp_allocator),context.temp_allocator)
     if settling { _ = posix.rmdir(marker) }
     a := Audit{mode=mode, last=2, events=make([dynamic]agent.Event,context.temp_allocator)}
+    if settling {
+        a.settle_marker = marker
+        a.expire_after_receipt = name == "settle_ack"
+    }
     if settling || name=="tail" { a.last=1 }
     opts := Options{trusted_profile=true, spawn_hook=audit_spawn, hook_ctx=&a, settle_ms=350, grace_ms=150, turn_ms=3000}
     d := driver(&opts)
+    d.open = audit_open
     d.close = audit_close
     sink := agent.Event_Sink{ctx=&a,emit=audit_sink}
     token := agent.Cancel{ctx=&a,requested=proc(ctx:rawptr)->bool {return (^Audit)(ctx).flipped}}

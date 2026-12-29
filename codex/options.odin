@@ -93,6 +93,9 @@ Handle :: struct {
 	reap_ok:                                 bool,
 	spawn_hook:                              proc(ctx: rawptr, pid: c.int),
 	hook_ctx:                                rawptr,
+	// Test-only override of the settlement deadline. Real turn and teardown
+	// clocks still bound the fixture even if its receipt never arrives.
+	settle_limit_probe: proc(h: ^Handle) -> u64,
 	steer_hooks:                             Steer_Hooks,
 	steer:                                   Steer_State,
 }

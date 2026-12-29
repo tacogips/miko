@@ -103,7 +103,11 @@ pump :: proc(h: ^Handle, deadline_ms: u64, open_mode: bool) {
 		}
 		limit := deadline_ms
 		if h.core.phase == .Settling {
-			limit = min(limit, h.settle_end_ms)
+			settle := h.settle_end_ms
+			when ODIN_TEST {
+				if h.settle_limit_probe != nil {settle = h.settle_limit_probe(h)}
+			}
+			limit = min(limit, settle)
 		}
 		if now >= limit {
 			if h.fail_code == 0 {
