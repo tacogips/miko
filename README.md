@@ -35,10 +35,17 @@ a policy does not require retaining an obsolete alias or legacy behavior.
 
 ## Offline verification
 
-Run `mise run test` on macOS after checking out the Raven submodule. Tests
-exercise a scripted agent and a local child executable with a temporary
-working directory. The process tests use the Claude Code driver with synthetic
-stream frames and a deadline. They never launch an installed provider.
+Build the pinned CLI with `mise run build:raven` and confirm the shared Veil
+installation is ready with `mise exec -- .raven/raven veil install --check`.
+`mise run verify:models` uses Veil to check the finite Quint models. The agent
+and Codex models have unbounded counters and use their existing Rust simulation
+and replay checks. The follow-up examples import those same models and use
+fixed Rust runs.
+
+Run `mise run test` on macOS. Tests exercise a scripted agent and a local child
+executable with a temporary working directory. The process tests use the Claude
+Code driver with synthetic stream frames and a deadline. They never launch an
+installed provider.
 A live provider session has not yet been validated.
 
 ## Access levels

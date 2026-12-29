@@ -1,7 +1,6 @@
 [tools]
 python = "3.13.18"
 odin = "dev-2026-12"
-java = "temurin-21.0.13.1+2.0.LTS"
 
 [tools."github:quint-co/quint"]
 version = "0.35.0"
@@ -28,18 +27,25 @@ linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
 windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
 [tasks."build:raven"]
-depends = ["builds:prepare"]
-run = [
-  "mkdir -p .raven",
-  "odin build vendor/raven/cli -out:.raven/raven",
-  ".raven/raven self-link .raven",
-]
+run = "sh scripts/build_raven.sh prepare"
 
 [tasks."test:reference"]
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input"]
+depends = ["verify:models", "verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input"]
+
+[tasks."verify:models"]
+description = "Check finite Quint models with Veil"
+depends = ["build:raven"]
+run = [
+  ".raven/raven quint verify acp/exposure.qnt --invariant safe",
+  ".raven/raven quint verify claude/driver.qnt --invariants safe progress closed_absorbing",
+  ".raven/raven quint verify cursor/driver.qnt --invariant safe",
+  ".raven/raven quint verify httpturn/settlement.qnt --invariant safe",
+  ".raven/raven quint verify pi_rpc/recovery.qnt --invariant safe",
+  ".raven/raven quint verify process/stop.qnt --invariants safe progress no_signal_when_gone released_absorbing",
+]
 
 [tasks."test:consumer"]
 depends = ["builds:prepare"]
@@ -221,10 +227,10 @@ quint run process/stop.qnt --invariant=safe --max-samples=1000 --max-steps=60 --
 '''
 
 [tasks."builds:prepare"]
-run = "python -B vendor/raven/cli/build_paths.py --project ."
+depends = ["build:raven"]
 
 [tasks."builds:migrate"]
-run = "python -B vendor/raven/cli/build_paths.py --project . --migrate"
+run = "sh scripts/build_raven.sh migrate"
 
 [tasks."test:acp"]
 depends = ["build:raven"]
