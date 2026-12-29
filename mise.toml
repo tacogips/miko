@@ -143,6 +143,14 @@ done
 RAVEN_RUNNER=codex/replay .raven/raven quint test codex/driver.qnt safe 100 60 12345
 quint run codex/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 
+mkdir "$work/steer"
+steer_mode=$(python3 -B scripts/check_modes.py binary)
+odin build codex/replay/steer -vet -o:"$steer_mode" -out:"$work/steer-replay"
+quint test codex/driver.qnt --main steer --match '_run$' --backend typescript --seed=12345 --out-itf "$work/steer/{test}.itf.json"
+set -- "$work"/steer/*_run.itf.json
+test "$#" -eq 5
+"$work/steer-replay" "$@"
+
 '''
 
 [tasks."test:codex"]

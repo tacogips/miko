@@ -45,6 +45,7 @@ Options :: struct {
 	// after a successful spawn.
 	spawn_hook:        proc(ctx: rawptr, pid: c.int),
 	hook_ctx:          rawptr,
+	steer:             Steer_Hooks,
 }
 
 Limits :: struct {
@@ -92,6 +93,8 @@ Handle :: struct {
 	reap_ok:                                 bool,
 	spawn_hook:                              proc(ctx: rawptr, pid: c.int),
 	hook_ctx:                                rawptr,
+	steer_hooks:                             Steer_Hooks,
+	steer:                                   Steer_State,
 }
 
 // driver returns the Codex driver. options must outlive the run and may not be
@@ -106,6 +109,7 @@ resolve_options :: proc(o: ^Options) -> (l: Limits, ok: bool) {
 		DEFAULT_FRAME_BYTES, DEFAULT_SESSION_BYTES,
 	}
 	if o != nil {
+		if !steer_hooks_valid(o.steer) {return l, false}
 		if o.startup_ms != 0 { l.startup_ms = o.startup_ms }
 		if o.turn_ms != 0 { l.turn_ms = o.turn_ms }
 		if o.settle_ms != 0 { l.settle_ms = o.settle_ms }
@@ -314,6 +318,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	h.cancel = cancel
 	h.spawn_hook = options.spawn_hook
 	h.hook_ctx = options.hook_ctx
+	h.steer_hooks = options.steer
 	if !init_handle(h, limits, scratch) {
 		wire.wipe_string(model)
 		wire.wipe_string(sys)

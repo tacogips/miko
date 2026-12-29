@@ -1109,3 +1109,85 @@ audit_last_callback :: proc(t: ^testing.T) {
     audit_case(t,"flush","token")
     audit_case(t,"tail","token")
 }
+
+@(private = "file")
+Steer_Probe :: struct {
+	binding, observed: Steer_Binding,
+	calls, resolved, revoked: int,
+	outcome: Steer_Result,
+}
+
+@(private = "file")
+probe_steer_observe :: proc(ctx: rawptr, binding: Steer_Binding) {
+	probe := (^Steer_Probe)(ctx)
+	probe.binding = binding
+	if binding == 0 {probe.revoked += 1} else {probe.observed = binding}
+}
+
+@(private = "file")
+probe_steer_poll :: proc(ctx: rawptr, binding: Steer_Binding) -> (Steer_Command, bool) {
+	probe := (^Steer_Probe)(ctx)
+	if probe.calls != 0 || binding == 0 || binding != probe.binding {return {}, false}
+	probe.calls += 1
+	return {binding, 1, process.now_ms() + 1000, `keep "going"`}, true
+}
+
+@(private = "file")
+probe_steer_result :: proc(ctx: rawptr, binding: Steer_Binding, ordinal: u32, outcome: Steer_Result) {
+	probe := (^Steer_Probe)(ctx)
+	if binding == probe.binding && ordinal == 1 {
+		probe.resolved += 1
+		probe.outcome = outcome
+	}
+}
+
+@(test)
+test_steer_uses_bound_turn_and_resolves_once :: proc(t: ^testing.T) {
+	cases := [?]struct {name: string, want: Steer_Result}{
+		{"steer_ok", .Delivered}, {"steer_rejected", .Failed},
+		{"steer_wrong_turn", .Unknown}, {"steer_cross_reply", .Unknown}, {"steer_terminal", .Unknown},
+	}
+	previous: Steer_Binding
+	for c in cases {
+		s, ok := setup_scenario(t, c.name)
+		if !ok {return}
+		probe: Steer_Probe
+		opts := Options{turn_ms = 3000, steer = {&probe, probe_steer_observe, probe_steer_poll, probe_steer_result}}
+		r: Run
+		exec(&r, config_for(s), HELLO, &opts)
+		defer run_free(&r)
+		testing.expect(t, probe.observed != 0 && probe.observed != previous && probe.binding == 0)
+		testing.expect(t, probe.calls == 1 && probe.resolved == 1 && probe.revoked == 1)
+		testing.expect_value(t, probe.outcome, c.want)
+		if c.want == .Unknown {
+			testing.expect(t, r.out.err.kind == .Transport && r.out.err.unknown_outcome)
+		} else {
+			testing.expect(t, r.out.err.kind == .None)
+		}
+		expect_reaped(t, &r, c.name)
+		previous = probe.observed
+	}
+}
+
+@(test)
+test_steer_cancel_and_late_result_classify_write_boundary :: proc(t: ^testing.T) {
+	states := [?]Steer_Write{.Queued, .Partial, .Sent}
+	for write in states {
+		r: Rig
+		if !testing.expect(t, rig_open(&r)) {return}
+		defer rig_close(&r)
+		probe: Steer_Probe
+		r.h.steer_hooks = {&probe, probe_steer_observe, probe_steer_poll, probe_steer_result}
+		to_starting(r.h)
+		testing.expect(t, probe.binding == 0)
+		feed_line(r.h, REPLY3)
+		if !testing.expect(t, probe.binding != 0) {return}
+		r.h.steer.pending, r.h.steer.last, r.h.steer.write = 1, 1, write
+		r.h.steer.deadline_ms = process.now_ms() + 1000
+		request_cancel(r.h)
+		testing.expect(t, probe.binding == 0 && probe.revoked == 1 && probe.resolved == 1)
+		testing.expect_value(t, probe.outcome, Steer_Result.Failed if write == .Queued else Steer_Result.Unknown)
+		feed_line(r.h, `{"id":5,"result":{"turnId":"turn-1"}}`)
+		testing.expect(t, probe.resolved == 1)
+	}
+}

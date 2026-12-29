@@ -336,6 +336,28 @@ main :: proc() {
 	}
 
 	switch name {
+	case "steer_ok", "steer_wrong_turn", "steer_cross_reply", "steer_rejected", "steer_terminal":
+		handshake(cwd)
+		expect_prefix(TURN_PREFIX)
+		line(REPLY3)
+		expect_line(`{"jsonrpc":"2.0","id":5,"method":"turn/steer","params":{"threadId":"thr-1","expectedTurnId":"turn-1","input":[{"type":"text","text":"keep \"going\""}]}}`)
+		switch name {
+		case "steer_ok":
+			line(`{"id":5,"result":{"turnId":"turn-1"}}`)
+			line(`{"id":5,"result":{"turnId":"duplicate"}}`)
+		case "steer_wrong_turn":
+			line(`{"id":5,"result":{"turnId":"wrong"}}`)
+		case "steer_cross_reply":
+			line(`{"id":6,"result":{"turnId":"turn-1"}}`)
+		case "steer_rejected":
+			line(`{"id":5,"error":{"code":-32001,"message":"refused"}}`)
+		}
+		line(DELTA_HEL)
+		line(DONE)
+		sleep_forever()
+	}
+
+	switch name {
 	case "model", "encode_override":
 		handshake(cwd, "gpt-test-1")
 	case:

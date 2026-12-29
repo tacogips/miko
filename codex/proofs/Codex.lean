@@ -333,4 +333,21 @@ example : matchScope (some 1) (some 2) (some 2) (some 2) = false := by decide
 example : matchScope (some 1) none (some 1) (some 2) = false := by decide
 example : matchScope (some 1) (some 2) (some 1) none = false := by decide
 
+inductive SteerWrite where
+  | none | queued | someBytes | sent
+  deriving DecidableEq
+
+def steerDelivered (write : SteerWrite) (matched accepted rejected : Bool) : Bool :=
+  decide (write = .sent) && matched && accepted && !rejected
+
+theorem steer_delivery_requires_full_matching_write (write : SteerWrite)
+    (matched accepted rejected : Bool)
+    (h : steerDelivered write matched accepted rejected = true) :
+    write = .sent ∧ matched = true ∧ accepted = true ∧ rejected = false := by
+  simpa [steerDelivered, and_assoc] using h
+
+theorem steer_partial_cannot_deliver (matched accepted rejected : Bool) :
+    steerDelivered .someBytes matched accepted rejected = false := by
+  simp [steerDelivered]
+
 end Codex

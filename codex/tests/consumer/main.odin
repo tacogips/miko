@@ -12,6 +12,7 @@ import "core:sys/posix"
 
 import "../../../agent"
 import "../../../codex"
+import "../../../process"
 
 foreign import libc "system:c"
 
@@ -169,9 +170,51 @@ same :: proc(a, b: Record) {
 	}
 }
 
+Steer_Check :: struct {
+	binding: codex.Steer_Binding,
+	sent: bool,
+	delivered: int,
+}
+
+steer_observe :: proc(ctx: rawptr, binding: codex.Steer_Binding) {
+	(^Steer_Check)(ctx).binding = binding
+}
+
+steer_next :: proc(ctx: rawptr, bound: codex.Steer_Binding) -> (codex.Steer_Command, bool) {
+	check := (^Steer_Check)(ctx)
+	if check.sent {return {}, false}
+	assert(bound != 0 && bound == check.binding)
+	check.sent = true
+	return {bound, 1, process.now_ms() + 1000, `keep "going"`}, true
+}
+
+steer_result :: proc(ctx: rawptr, bound: codex.Steer_Binding, ordinal: u32, result: codex.Steer_Result) {
+	check := (^Steer_Check)(ctx)
+	assert(bound == check.binding && ordinal == 1 && result == .Delivered)
+	check.delivered += 1
+}
+
+steer_consumer :: proc(fixture, root: string) {
+	cwd := join(root, "/steer_ok")
+	home, codex_home := join(cwd, "/home"), join(cwd, "/codex-home")
+	make_dir(cwd)
+	make_dir(home)
+	make_dir(codex_home)
+	env := [2]agent.Env_Entry{{"HOME", home}, {"CODEX_HOME", codex_home}}
+	config := agent.default_config(.Codex)
+	config.executable, config.working_dir, config.env = fixture, cwd, env[:]
+	probe: Steer_Check
+	options := codex.Options{trusted_profile = true, steer = {&probe, steer_observe, steer_next, steer_result}}
+	outcome := agent.run_turn(codex.driver(&options), config, {prompt = "hello"}, {}, {}, context.allocator)
+	defer agent.free_outcome(&outcome, context.allocator)
+	assert(outcome.err.kind == .None)
+	assert(probe.sent && probe.delivered == 1 && probe.binding == 0)
+}
+
 main :: proc() {
 	assert(len(os.args) == 3)
 	fixture, root := os.args[1], os.args[2]
+	steer_consumer(fixture, root)
 
 	nil_value, nil_available := codex.observe_peer(nil)
 	assert(!nil_available)

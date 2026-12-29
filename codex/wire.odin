@@ -308,6 +308,18 @@ build_interrupt :: proc(b: ^Wbuf, thread, turn: string) -> bool {
 	       wb_put(b, "}}\n")
 }
 
+build_steer :: proc(b: ^Wbuf, id: u32, thread, turn, text: string) -> bool {
+	return wb_put(b, `{"jsonrpc":"2.0","id":`) &&
+	       put_req_id(b, {i = i64(id)}) &&
+	       wb_put(b, `,"method":"turn/steer","params":{"threadId":`) &&
+	       wb_put_json(b, thread) &&
+	       wb_put(b, `,"expectedTurnId":`) &&
+	       wb_put_json(b, turn) &&
+	       wb_put(b, `,"input":[{"type":"text","text":`) &&
+	       wb_put_json(b, text) &&
+	       wb_put(b, "}]}}\n")
+}
+
 // Denial responses. method must be one of the known approval methods.
 known_request_result :: proc(method: string) -> (result: string, known: bool) {
 	switch method {
