@@ -3,14 +3,16 @@ from pathlib import Path
 from shutil import copyfile
 from subprocess import run
 from tempfile import TemporaryDirectory
+import os
 import sys
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / ".raven"
-BUILD.mkdir(exist_ok=True)
+if not os.environ.get("RAVEN_RUN_DIR"):
+    raise SystemExit("RAVEN_RUN_DIR is not set: run mise run test:isolated")
+BUILD = Path(os.environ["RAVEN_RUN_DIR"]).resolve()
 
 
 def copy_package(source, target):
@@ -25,7 +27,8 @@ def copy_package(source, target):
 def check(provider, sibling):
     with TemporaryDirectory(dir=BUILD, prefix=f"isolated-{provider}.") as tmp:
         work = Path(tmp)
-        (work / ".raven").mkdir()
+        out = work / "out"
+        out.mkdir()
         for name in ("agent", "wire", "process", "vendor/raven/quint-odin",
                      provider, f"{provider}/tests/fixture", f"{provider}/replay"):
             copy_package(ROOT / name, work / name)
@@ -38,16 +41,17 @@ def check(provider, sibling):
                 raise RuntimeError(f"unexpected {sibling} in {provider} checkout")
 
         def odin(*args):
-            run(["odin", *args], cwd=work, check=True, timeout=180)
+            run(["odin", *args], cwd=work, check=True, timeout=180,
+                env=dict(os.environ, RAVEN_RUN_DIR=str(out)))
 
         absent()
         odin("build", "consumer", "-vet", "-out:probe")
         run([str(work / "probe")], cwd=work, check=True, timeout=10)
-        odin("build", f"{provider}/tests/fixture", "-vet", f"-out:.raven/{provider}-fixture")
-        odin("build", f"{provider}/replay", "-vet", "-vet-packages:main", "-out:.raven/replay")
+        odin("build", f"{provider}/tests/fixture", "-vet", f"-out:{out / (provider + '-fixture')}")
+        odin("build", f"{provider}/replay", "-vet", "-vet-packages:main", f"-out:{out / 'replay'}")
         for opt in check_modes.select(["-debug", "-o:none"], ["-o:speed"]):
             odin("test", provider, "-vet", *opt, "-define:ODIN_TEST_THREADS=1",
-                 "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:.raven/native")
+                 "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{out / 'native'}")
         absent()
 
         # A regression in a test import must also be detected. Require the

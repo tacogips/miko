@@ -3,7 +3,7 @@ package main
 // Replays ITF traces of claude/driver.qnt against the production lifecycle
 // (claude/life.odin, the same life_step the driver loop calls).
 //
-//   .raven/claude-replay [--mutate-reaps] trace.itf.json...
+//   claude-replay [--mutate-reaps] trace.itf.json...
 //
 // Each state's action input is only its `op` name; the expected observables
 // are read separately and compared field by field. The implementation state is

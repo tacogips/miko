@@ -51,4 +51,4 @@ mise run verify:codex
 mise run test
 ```
 
-`mise run test:codex` builds `.raven/codex-fixture` and runs `odin test codex -vet` with `-o:none` and `-o:speed`. `mise run verify:codex` runs Lean, Quint, the 24-trace replay and both mutation runs, which must exit 1 with "mismatch". Record the exit status and the full log path for each command.
+`mise run test:codex` builds the fixture in its private run directory and runs the native tests. `mise run verify:codex` runs the fixed traces and both mutation controls. Run `mise exec -- bin/raven verify codex` for the proof, models and sampled replay. Record the exit status and full log path for each command.

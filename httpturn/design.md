@@ -167,7 +167,7 @@ data. Own successful copies on the supplied allocator and unwind on failure.
   from a separate package. Compare phase, send count, evidence, emit and
   stop decisions, outcome, uncertainty and retry flags. Mutate expected
   observables individually and require mismatch at the intended step.
-  Keep generated traces and binaries under `.raven` and minimized regressions
+  Keep generated traces and binaries in Raven's output directory and minimized regressions
   under `tests/httpturn`.
 * Compile and run an independent importing consumer through
   `agent.run_turn` for all five vendors. Compare captured requests against

@@ -45,7 +45,7 @@ def fixture(work):
 
 def main():
     work = Path(sys.argv[1]).resolve()
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         peer = pool.submit(fixture, work)
         unit_checks = [pool.submit(unit, work, package, tests) for package, tests in TESTS.items()]
         fixture_dir = peer.result()

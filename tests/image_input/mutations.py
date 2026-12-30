@@ -79,7 +79,7 @@ def run_case(work, fixtures, name, expected, edits):
 def main():
     fixtures, work = map(lambda arg: Path(arg).resolve(), sys.argv[1:])
     run_case(work, fixtures, "none", "", [])
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         checks = [
             pool.submit(run_case, work, fixtures, name, expected, edits)
             for name, (expected, edits) in MUTANTS.items()

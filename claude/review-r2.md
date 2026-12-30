@@ -41,7 +41,7 @@ None of the following block approval; they are recorded for completeness:
 
 ## Independent Verification Evidence
 
-All commands were executed in the foreground from `/Users/taco/gits/tacogips/miko` with complete logs preserved under `.raven/claude-review-r2/`.
+All commands were executed in the foreground from the repository root with complete logs preserved under `.raven/claude-review-r2/`.
 
 > **Concurrent-edit note:** During the initial verification pass (`07:18–07:19`), `odin check`, `odin test`, `claude/replay`, and `tests/process` all exited `0` (86/86 tests passing) with one `-vet` warning at `claude/regression_test.odin(113:4)` (`'cfg.env' may still refer to the stack memory of a compound literal after the procedure returns`). At `07:20:40`, `claude/regression_test.odin` was updated to back `cfg.env` with an outer-loop stack array (`env := [2]agent.Env_Entry{...}`), and all Odin checks, consumer builds/runs, and Raven Quint replays were re-run cleanly to completion with **zero warnings**. Both initial and post-fix logs are preserved below.
 

@@ -6,14 +6,16 @@ from pathlib import Path
 from shutil import copyfile
 from subprocess import run
 from tempfile import TemporaryDirectory
+import os
 import sys
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = ROOT / ".raven"
-BUILD.mkdir(exist_ok=True)
+if not os.environ.get("RAVEN_RUN_DIR"):
+    raise SystemExit("RAVEN_RUN_DIR is not set: run mise run test:httpturn")
+BUILD = Path(os.environ["RAVEN_RUN_DIR"]).resolve()
 
 ALLOWED = ("agent", "wire", "httpturn", "tests")
 BANNED = ("process", "claude", "codex", "acp", "pi_rpc", "vendor")

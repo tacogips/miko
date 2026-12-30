@@ -175,14 +175,13 @@ wait. Exercise these paths directly before claiming parity.
 
 ## Acceptance matrix
 
-Run success and fault cases under both `-o:none -debug` and `-o:speed`
-with pinned Odin, vet, one test thread and bad-memory failures enabled.
+Run success and fault cases with pinned Odin, vet, one test thread and bad-memory failures enabled. Use `-o:none` for normal checks and include `-o:speed` in the release suite.
 Use only local deterministic fixtures with synthetic env and private cwd
-under `.raven`. Missing fixtures, skipped cases and incomplete logs do not pass.
+in Raven's output directory. Missing fixtures, skipped cases and incomplete logs do not pass.
 
 | Gate | Exercise and required evidence |
 |---|---|
-| Independence | Inspect direct imports including tests and transitive compiler source lists. Reject cycles, aliases, hidden provider imports and duplicated Darwin bindings. In two fresh trees under .raven physically omit the sibling, build an external consumer, fixture and replay and run the remaining driver's tests. Verify absence before and after. Do not rename the checkout. A deliberately forbidden test-only edge in a disposable tree must fail the gate. |
+| Independence | Inspect direct imports including tests and transitive compiler source lists. Reject cycles, aliases, hidden provider imports and duplicated Darwin bindings. In two fresh trees in Raven's output directory physically omit the sibling, build an external consumer, fixture and replay and run the remaining driver's tests. Verify absence before and after. Do not rename the checkout. A deliberately forbidden test-only edge in a disposable tree must fail the gate. |
 | Caller compatibility | Build the existing Claude consumer and a Codex-only caller. Exercise driver context, zero defaults, trusted profile rejection, success, timeout, cancellation between open and prompt, close and outcome free. Check linked dependencies. |
 | Admission and rollback | Exercise bad PATH after a hit, nonregular executable, non-directory cwd, traversal and prefix collisions, duplicate and overridden env, exact budget edges, failed allocations, pipe setup and spawn faults. Assert exact argv, env, cwd and stdin on success and no leaked descriptors or child on failure. |
 | Lifetime | Repeat success, failed handshake, partial write, EPIPE, interrupted waits, simultaneous flood, stalled reader, ignored TERM, held pipe, truncated tail without EOF, abnormal exit, injected overrun and lost status. Check ordered observations, actual reap, no orphan group, stable fd count, no stale signals and correct primary and close errors. |
@@ -209,35 +208,22 @@ invariants, fixed success and failure runs and replay of the actual Odin
 transition beside its owner. Include release at most once, no signal after
 release and no delivery after cancellation where applicable. Check progress
 under explicit exit and clock assumptions. No proof holes. Keep generated
-ITF and binaries under .raven and check in only minimized failing regression
+ITF and binaries in Raven's output directory and check in only minimized failing regression
 traces under the owning tests directory.
 
 ### Verification handoff
 
 Design only. No executable checks were run. The new packages and gate
 are pending implementation. The coordinator runs the following from root
-after integration, including both native modes above. Existing test:process
+after integration. Existing test:process
 covers the Claude fixture and consumer and needs separate neutral tests.
 
 ```sh
-deps=.agents/skills/odin-package-design/scripts/deps.py
-mise exec -- python "$deps" agent --forbid claude --forbid codex
-mise exec -- python "$deps" process --forbid claude --forbid codex
-mise exec -- python "$deps" wire --forbid claude --forbid codex
-mise exec -- python "$deps" claude --require agent --require process --require wire --forbid codex
-mise exec -- python "$deps" codex --require agent --require process --require wire --forbid claude
-mise run test:process
-mise run test:codex
-for pkg in process wire claude codex
-do
-  mise exec -- odin test "$pkg" -vet -debug -o:none -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:".raven/$pkg-debug-tests"
-  mise exec -- odin test "$pkg" -vet -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:".raven/$pkg-speed-tests"
-done
-mise run verify:saturation
-mise run verify:turn
-mise run verify:claude
-mise run verify:codex
-mise run test
+mise exec -- odin check process -vet -no-entry-point
+mise run test:neutral
+mise run test:isolated
+mise run verify:stop-traces
+mise exec -- bin/raven verify process
 ```
 
 Preserve existing Lean gates, Quint checks, TypeScript fixed runs, Raven
@@ -245,5 +231,5 @@ safe replay (100 samples, 60 steps), safe simulation (1000 samples, 60
 steps), seed 12345 and negative controls. Include new proof, replay and
 structural gates in the full run. Run foreground commands through exit.
 Record exact invocation, mode, backend, seed, bounds, trace paths, final
-exit status and complete log path under .raven for each check, including
+exit status and complete log path in Raven's output directory for each check, including
 expected failures and their specific diagnostics.

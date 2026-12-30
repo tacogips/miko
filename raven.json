@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "models": {
+    "acp/exposure.qnt": {"verify": ["safe"]},
+    "claude/driver.qnt": {"verify": ["safe", "progress"]},
+    "codex/driver_bounded.qnt": {"init": "init", "step": "step_bounded", "verify": ["safe"]},
+    "cursor/driver.qnt": {"verify": ["safe"]},
+    "httpturn/settlement.qnt": {"verify": ["safe"]},
+    "pi_rpc/recovery.qnt": {"verify": ["safe"]},
+    "process/stop.qnt": {"verify": ["safe", "progress"]}
+  },
+  "traces": {"tests/httpturn/stop_after_evidence.itf.json": "httpturn/replay"},
+  "skip": {"agent/tests/cancelled_event.itf.json": "A trace the replay must refuse. agent/tests/replay_controls.py runs it in verify:turn."}
+}

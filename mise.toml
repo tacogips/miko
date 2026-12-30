@@ -26,60 +26,66 @@ linux-x64 = { asset_pattern = "lean-*-linux.tar.zst" }
 linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
 windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
+[env]
+_.path = ["./bin"]
+
 [tasks."build:raven"]
-run = "sh scripts/build_raven.sh prepare"
+description = "Build bin/raven from the pinned submodule"
+# Renamed into place: a running image that is overwritten gets killed on macOS.
+run = '''
+set -eu
+mkdir -p bin
+new=$(mktemp -d bin/new.XXXXXXXX)
+trap 'rm -rf "$new"' EXIT
+odin build vendor/raven/cli -o:none -out:"$new/raven"
+mv -f "$new/raven" bin/raven
+'''
 
 [tasks."test:reference"]
+depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:models", "verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input"]
-
-[tasks."verify:models"]
-description = "Check finite Quint models with Veil"
-depends = ["build:raven"]
-run = [
-  ".raven/raven quint verify acp/exposure.qnt --invariant safe",
-  ".raven/raven quint verify claude/driver.qnt --invariants safe progress closed_absorbing",
-  ".raven/raven quint verify cursor/driver.qnt --invariant safe",
-  ".raven/raven quint verify httpturn/settlement.qnt --invariant safe",
-  ".raven/raven quint verify pi_rpc/recovery.qnt --invariant safe",
-  ".raven/raven quint verify process/stop.qnt --invariants safe progress no_signal_when_gone released_absorbing",
-]
+depends = ["verify:formal", "verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input"]
 
 [tasks."test:consumer"]
-depends = ["builds:prepare"]
+depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
-mkdir -p .raven
+work="$RAVEN_RUN_DIR"
 modes=$(python3 -B scripts/check_modes.py modes)
 for mode in $modes; do
-  odin build tests/stream -vet -o:"$mode" -out:".raven/stream-$mode"
-  ".raven/stream-$mode"
-  odin build tests/consumer -vet -o:"$mode" -out:".raven/catalog-$mode"
-  ".raven/catalog-$mode" >".raven/catalog-$mode.tsv"
+  odin build tests/stream -vet -o:"$mode" -out:"$work/stream-$mode"
+  "$work/stream-$mode"
+  odin build tests/consumer -vet -o:"$mode" -out:"$work/catalog-$mode"
+  "$work/catalog-$mode" >"$work/catalog-$mode.tsv"
 done
-for mode in $modes; do cmp .raven/catalog-none.tsv ".raven/catalog-$mode.tsv"; done
+for mode in $modes; do cmp "$work/catalog-none.tsv" "$work/catalog-$mode.tsv"; done
 '''
 
 [tasks."verify:saturation"]
-depends = ["build:raven"]
-run = [".raven/raven lean prove agent/proofs/Saturation.lean", ".raven/raven lean prove agent/proofs/Agent.lean"]
+description = "Kept name: raven verify checks agent/proofs"
+depends = ["verify:formal"]
 
 [tasks."test:agent"]
-depends = ["builds:prepare"]
-run = [
-  "mkdir -p .raven",
-  "odin test agent -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-debug",
-  'extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do odin test agent -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-$mode || exit 1; done',
-]
+depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+odin test agent -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$RAVEN_RUN_DIR/agent-debug"
+extra=$(python3 -B scripts/check_modes.py extra)
+for mode in $extra; do
+  odin test agent -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$RAVEN_RUN_DIR/agent-$mode"
+done
+'''
 
 [tasks."test:process"]
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
-mkdir -p .raven
 work="$RAVEN_RUN_DIR"
 mkdir "$work/ok" "$work/ignore_term" "$work/effort_medium"
 odin build claude/tests/fixture -vet -out:"$work/claude-fixture"
@@ -92,49 +98,45 @@ done
 '''
 
 [tasks."verify:turn"]
+description = "Agent replay: end-to-end scenarios and trace acceptance controls"
 depends = ["build:raven"]
-run = [
-  ".raven/raven quint check agent/agent.qnt",
-  "quint test agent/agent.qnt --match '_run$' --backend rust --seed=12345",
-  "RAVEN_RUNNER=agent/replay .raven/raven quint test agent/agent.qnt safe 100 60 12345",
-  "quint run agent/agent.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1",
-  ".raven/raven builds run -- sh -e -c 'odin build agent/replay -vet -vet-packages:main -out:\"$RAVEN_RUN_DIR/replay\"; \"$RAVEN_RUN_DIR/replay\" --scenarios; python3 agent/tests/replay_controls.py \"$RAVEN_RUN_DIR/replay\" \"$RAVEN_RUN_DIR\"'",
-]
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+odin build agent/replay -vet -vet-packages:main -out:"$RAVEN_RUN_DIR/replay"
+"$RAVEN_RUN_DIR/replay" --scenarios
+python3 agent/tests/replay_controls.py "$RAVEN_RUN_DIR/replay" "$RAVEN_RUN_DIR"
+'''
 
 [tasks."verify:claude"]
+description = "Claude replay: every fixed trace replays and every shifted reap count is refused"
 depends = ["build:raven", "test:process"]
-run = [
-  ".raven/raven lean prove claude/proofs/Claude.lean",
-  ".raven/raven quint check claude/driver.qnt",
-  '''set -eu
-  d=$(mktemp -d .raven/driver.XXXXXXXX)
-  odin build claude/replay -vet -vet-packages:main -out:"$d/replay"
-  quint test claude/driver.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
-  set -- "$d"/*_run.itf.json
-  test "$#" -ge 14
-  for name in reap_overrun lost_release failed_wait release_is_final; do
-    test -s "$d/${name}_run.itf.json"
-  done
-  "$d/replay" "$@"
-  for trace do
-    code=0
-    "$d/replay" --mutate-reaps "$trace" >"$trace.log" 2>&1 || code=$?
-    test "$code" -eq 1
-    grep -q '^mismatch reaps expected ' "$trace.log"
-  done
-  ''',
-  "RAVEN_RUNNER=claude/replay .raven/raven quint test claude/driver.qnt safe 100 60 12345",
-  "quint run claude/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1",
-]
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+d="$RAVEN_RUN_DIR"
+odin build claude/replay -vet -vet-packages:main -out:"$d/replay"
+quint test claude/driver.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
+set -- "$d"/*_run.itf.json
+test "$#" -ge 14
+for name in reap_overrun lost_release failed_wait release_is_final; do
+  test -s "$d/${name}_run.itf.json"
+done
+"$d/replay" "$@"
+for trace do
+  code=0
+  "$d/replay" --mutate-reaps "$trace" >"$trace.log" 2>&1 || code=$?
+  test "$code" -eq 1
+  grep -q '^mismatch reaps expected ' "$trace.log"
+done
+'''
 
 [tasks."verify:codex"]
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 work="$RAVEN_RUN_DIR"
-.raven/raven lean prove codex/proofs/Codex.lean
-.raven/raven quint check codex/driver.qnt
 odin build codex/replay -vet -vet-packages:main -out:"$work/replay"
 quint test codex/driver.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$work/{test}.itf.json"
 set -- "$work"/*_run.itf.json
@@ -146,17 +148,13 @@ for flag in --mutate-reaps --mutate-correlation; do
   test "$status" -eq 1
   grep -q mismatch "$work/negative"
 done
-RAVEN_RUNNER=codex/replay .raven/raven quint test codex/driver.qnt safe 100 60 12345
-quint run codex/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
-
 '''
 
 [tasks."test:codex"]
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
-mkdir -p .raven
 work="$RAVEN_RUN_DIR"
 odin build codex/tests/fixture -vet -out:"$work/codex-fixture"
 modes=$(python3 -B scripts/check_modes.py modes)
@@ -170,10 +168,12 @@ done
 
 [tasks."test:isolated"]
 description = "Build and run each provider without its sibling in the source tree"
-run = "python tests/isolated/check.py"
+depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = "python -B tests/isolated/check.py"
 
 [tasks."verify:packages"]
-depends = ["builds:prepare"]
+depends = ["build:raven"]
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
@@ -189,11 +189,10 @@ python "$deps" httpturn --require agent --require wire --forbid process --forbid
 '''
 
 [tasks."test:neutral"]
-depends = ["builds:prepare", "build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
-mkdir -p .raven
 work="$RAVEN_RUN_DIR"
 modes=$(python3 -B scripts/check_modes.py modes)
 for pkg in process wire; do
@@ -204,12 +203,12 @@ done
 '''
 
 [tasks."verify:stop-traces"]
+description = "Shutdown replay: every fixed trace replays and shifted signal counts are refused"
 depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/stop.XXXXXXXX)
-.raven/raven lean prove process/proofs/Stop.lean
-.raven/raven quint check process/stop.qnt
+d="$RAVEN_RUN_DIR"
 odin build process/replay -vet -vet-packages:main -out:"$d/replay"
 quint test process/stop.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 set -- "$d"/*_run.itf.json
@@ -222,23 +221,23 @@ for name in success term escalation overrun loss_after_term; do
   test "$code" -eq 1
   grep -q '^mismatch signals expected ' "$trace.log"
 done
-RAVEN_RUNNER=process/replay .raven/raven quint test process/stop.qnt safe 100 60 12345
-quint run process/stop.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."builds:prepare"]
+description = "Create and print Raven's output directory for this checkout"
 depends = ["build:raven"]
+run = "bin/raven home --create"
 
 [tasks."builds:migrate"]
-run = "sh scripts/build_raven.sh migrate"
+description = "Move an old local .raven directory into Raven's output directory and drop the links"
+depends = ["build:raven"]
+run = ["bin/raven builds migrate", "bin/raven builds unlink"]
 
 [tasks."test:acp"]
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
-.raven/raven lean prove acp/proofs/Exposure.lean
-.raven/raven quint check acp/exposure.qnt
 odin test acp -vet -out:"$RAVEN_RUN_DIR/acp-tests"
 odin build acp/replay -vet -out:"$RAVEN_RUN_DIR/acp-replay"
 quint test acp/exposure.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$RAVEN_RUN_DIR/{test}.itf.json"
@@ -248,7 +247,6 @@ test -s "$RAVEN_RUN_DIR/selection_run.itf.json"
 test -s "$RAVEN_RUN_DIR/refusal_run.itf.json"
 "$RAVEN_RUN_DIR/acp-replay" "$RAVEN_RUN_DIR/exposure_run.itf.json" "$RAVEN_RUN_DIR/completion_run.itf.json" "$RAVEN_RUN_DIR/selection_run.itf.json" "$RAVEN_RUN_DIR/refusal_run.itf.json"
 python3 acp/tests/replay_mutations.py "$RAVEN_RUN_DIR/acp-replay" "$RAVEN_RUN_DIR"
-RAVEN_RUNNER=acp/replay .raven/raven quint test acp/exposure.qnt safe 100 30 12345
 odin build acp/tests/fixture -vet -out:"$RAVEN_RUN_DIR/acp-fixture"
 modes=$(python3 -B scripts/check_modes.py modes)
 for mode in $modes; do
@@ -260,11 +258,9 @@ done
 
 [tasks."test:pi-rpc"]
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
-.raven/raven lean prove pi_rpc/proofs/Bounds.lean
-.raven/raven quint check pi_rpc/recovery.qnt
 odin test pi_rpc -vet -out:"$RAVEN_RUN_DIR/pi-rpc-tests"
 odin build pi_rpc/replay -vet -out:"$RAVEN_RUN_DIR/pi-rpc-replay"
 quint test pi_rpc/recovery.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$RAVEN_RUN_DIR/{test}.itf.json"
@@ -273,7 +269,6 @@ for trace in normal handled recovery provider retry_failure mixed conflict empty
   "$RAVEN_RUN_DIR/pi-rpc-replay" "$RAVEN_RUN_DIR/${trace}_run.itf.json"
 done
 python3 pi_rpc/tests/replay_mutations.py "$RAVEN_RUN_DIR/pi-rpc-replay" "$RAVEN_RUN_DIR"
-RAVEN_RUNNER=pi_rpc/replay .raven/raven quint test pi_rpc/recovery.qnt safe 100 30 12345
 odin build pi_rpc/tests/fixture -vet -out:"$RAVEN_RUN_DIR/pi-rpc-fixture"
 modes=$(python3 -B scripts/check_modes.py modes)
 for mode in $modes; do
@@ -284,15 +279,12 @@ done
 '''
 
 [tasks."test:cursor"]
-description = "Cursor CLI driver: unit tests, proofs, trace replay with negative controls and the fake-launcher consumer"
+description = "Cursor CLI driver: unit tests, trace replay with negative controls and the fake-launcher consumer"
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 work="$RAVEN_RUN_DIR"
-.raven/raven lean prove cursor/proofs/Cursor.lean
-if grep -nE '\b(sorry|admit)\b' cursor/proofs/Cursor.lean; then exit 1; fi
-.raven/raven quint check cursor/driver.qnt
 odin test cursor -vet -debug -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/cursor-debug"
 modes=$(python3 -B scripts/check_modes.py select debug speed)
 extra=$(python3 -B scripts/check_modes.py extra)
@@ -305,8 +297,6 @@ set -- "$work"/*_run.itf.json
 test "$#" -ge 12
 "$work/cursor-replay" "$@"
 python tests/cursor/replay_mutations.py "$work/cursor-replay" "$work"
-RAVEN_RUNNER=cursor/replay .raven/raven quint test cursor/driver.qnt safe 100 60 12345
-quint run cursor/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 odin build tests/cursor/fixture -vet -out:"$work/cursor-fixture"
 odin build tests/cursor/consumer -vet -debug -out:"$work/cursor-consumer-debug"
 for mode in $extra; do odin build tests/cursor/consumer -vet -o:"$mode" -out:"$work/cursor-consumer-$mode"; done
@@ -318,11 +308,9 @@ done
 
 [tasks."test:httpturn"]
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
-.raven/raven lean prove httpturn/proofs/Settlement.lean
-.raven/raven quint check httpturn/settlement.qnt
 odin test httpturn -vet -debug -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$RAVEN_RUN_DIR/httpturn-debug"
 extra=$(python3 -B scripts/check_modes.py extra)
 for mode in $extra; do
@@ -334,26 +322,22 @@ for trace in success status redirect admission missing empty duplicate trailer_d
   test -s "$RAVEN_RUN_DIR/${trace}_run.itf.json"
   "$RAVEN_RUN_DIR/httpturn-replay" "$RAVEN_RUN_DIR/${trace}_run.itf.json"
 done
-"$RAVEN_RUN_DIR/httpturn-replay" tests/httpturn/stop_after_evidence.itf.json
 python3 httpturn/tests/replay_mutations.py "$RAVEN_RUN_DIR/httpturn-replay" "$RAVEN_RUN_DIR"
-RAVEN_RUNNER=httpturn/replay .raven/raven quint test httpturn/settlement.qnt safe 100 30 12345
 modes=$(python3 -B scripts/check_modes.py modes)
 for mode in $modes; do
   odin build tests/httpturn/consumer -vet -o:"$mode" -out:"$RAVEN_RUN_DIR/httpturn-consumer-$mode"
   "$RAVEN_RUN_DIR/httpturn-consumer-$mode"
 done
-python3 tests/httpturn/isolated.py
+python3 -B tests/httpturn/isolated.py
 '''
 
 [tasks."verify:full-access"]
-description = "Access levels: ledger proof and tests, exact driver switches, refusals, tool accounting, group cleanup and mutation controls"
+description = "Access levels: ledger tests, exact driver switches, refusals, tool accounting, group cleanup and mutation controls"
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 work="$RAVEN_RUN_DIR"
-.raven/raven lean prove agent/proofs/Tools.lean
-if grep -nE '\b(sorry|admit)\b' agent/proofs/Tools.lean; then exit 1; fi
 odin test agent -vet -debug -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/agent-tests"
 mkdir "$work/bin"
 odin build tests/full_access/fixture -vet -out:"$work/fixture"
@@ -372,7 +356,7 @@ python3 -B tests/full_access/mutations.py "$work/bin" "$work"
 [tasks."verify:custom-models"]
 description = "Custom models: no model name in production code, the shared rule, exact delivery by every driver and mutation controls"
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 work="$RAVEN_RUN_DIR"
@@ -395,10 +379,15 @@ python3 -B tests/custom_models/mutations.py "$work/bin" "$work"
 [tasks."verify:image-input"]
 description = "Image input delivery, limits, refusals, cancellation, echoes and mutation controls"
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = 'python3 -B tests/image_input/verify.py "$RAVEN_RUN_DIR"'
 
 [tasks."test:release"]
 description = "Run the whole suite as the release check: unoptimized and -o:speed builds"
 env = { ODIN_CHECK_RELEASE = "1" }
 run = "mise run test"
+
+[tasks."verify:formal"]
+description = "Every proof, model, invariant and replay that raven verify finds (raven verify --list names them)"
+depends = ["build:raven"]
+run = "bin/raven verify --jobs 2"

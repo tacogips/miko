@@ -23,22 +23,12 @@ Before binding, cancel without interrupt. When active, bound and writable, send 
 
 ## Offline acceptance
 
-The [integration tests](../../codex/integration_test.odin) and [synthetic child](../../codex/tests/fixture/main.odin) include the original regression fixtures. Reproduce from the checkout root in a disposable copy under .raven with the supplied private TMPDIR.
+The [integration tests](../../codex/integration_test.odin) and [synthetic child](../../codex/tests/fixture/main.odin) include the original regression fixtures. Reproduce from the checkout root. The native test task puts its fixtures and binaries in a private directory under Raven's output directory.
 
 ```sh
-set -eu
-work=$(mktemp -d .raven/repro.XXXXXXXX)
-cp -R agent process wire codex "$work/"
-cd "$work"
-mkdir .raven
-mise exec -- odin build codex/tests/fixture -vet -out:.raven/codex-fixture
-status=0
-for opt in none speed; do
-  for name in audit_delivery audit_last_callback; do
-    mise exec -- odin test codex -vet -o:$opt -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=codex.$name -out:.raven/probe || status=1
-  done
-done
-exit "$status"
+mise exec -- odin check codex -vet -no-entry-point
+mise run test:codex
+mise exec -- bin/raven verify docs/odin-followup-miko
 ```
 
 The per-turn sink copies borrowed text and records whole events. Compare length and every element in order. Let T be TextDelta("Hel"), U be Usage with Input 7, Output 3, Cached_Input 0, Total 42, Reasoning_Output 1 and Context_Window 200000, and Z be Usage with only Total present and zero. All unlisted fields are zero or empty and their bits absent. Usage events have empty text and T has empty usage.
@@ -62,7 +52,7 @@ Every case requires one spawn, one attempt despite a ten-attempt budget, no retr
 ## Executable obligations
 
 * [Delivery.lean](Delivery.lean) proves whole-snapshot replacement, duplicate state idempotence, arbitrary late suffix absorption, final-poll cancellation, stability of an already populated verdict and latest usage on success without an explicit override. It abstracts decoded, scoped notices and nonfatal nonblank completion.
-* [host.qnt](host.qnt) supplies cancel between the second event and prompt completion. [provider.qnt](provider.qnt) exercises duplicate and conflicting terminals, early sealing and ACK-only cancellation through cleanup. Run each with `mise exec -- quint test FILE --match '_run$' --backend rust --seed=12345` and export ITF under .raven for agent/replay or codex/replay respectively. Run `mise exec -- lean docs/odin-followup-miko/Delivery.lean` from the root.
+* [host.qnt](host.qnt) supplies cancel between the second event and prompt completion. [provider.qnt](provider.qnt) exercises duplicate and conflicting terminals, early sealing and ACK-only cancellation through cleanup. Run `mise exec -- bin/raven verify docs/odin-followup-miko` from the root for their fixed runs and the Delivery proof.
 * Lean duplicate idempotence concerns stored state only. Lean has no callback sequence, cleanup or explicit result input. Native agent/session_test.odin checks both branches in test_explicit_final_wins_and_keeps_zero_usage (Output 9 replaced by Total-only zero) and test_stream_snapshot_thinking_usage_and_fallback (Input 3 retained with no Total).
 * Quint counts generic events and models cleanup actions. The machines verify transitions given decoded inputs. In particular host replay supplies Cancel explicitly. It cannot prove the adapter polls, that JSON maps correctly, or that the OS reaped a child. Native tests above own callback order, complete payloads, actual token timing, denial bytes, deadline cause and OS cleanup. Preserve agent/stream_order_test.odin test_fatal_failure_takes_precedence_over_cancellation for fatal precedence.
 

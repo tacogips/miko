@@ -19,6 +19,7 @@ Run the following from the repository root.
 
 ```sh
 mise run verify:packages
+mise run verify:formal
 mise run test:isolated
 mise run test:neutral
 mise run test

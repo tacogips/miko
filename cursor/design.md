@@ -176,7 +176,7 @@ redaction, final copying, retry arbitration and public outcome cleanup.
   Resolve the checkout build root via scripts/odin_paths.py before changing
   HOME. Use a private run.XXXXXXXX directory, isolated HOME and TMPDIR,
   TMP and TEMP for the harness, and remove only that run. Keep generated
-  binaries and traces under .raven. Capture synthetic argv, cwd, envp,
+  binaries and traces in Raven's output directory. Capture synthetic argv, cwd, envp,
   stdin EOF and launch counts. Assert exact order, literal metacharacters,
   all suffixes and overrides, boundary sizes and zero launches on rejection.
 * Split records at every byte including UTF-8, coalesce lines and exercise

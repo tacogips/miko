@@ -66,7 +66,7 @@ as opaque values. No Rust runtime or dependency.
 
 This phase specifies one fresh text turn. No implementation, provider probe,
 release, or changes to the core, vendor tree or build tasks. Noko
-`.raven/reference/claude.rs` informs event shapes and cache accounting.
+`reference/claude.rs` in Raven's output directory informs event shapes and cache accounting.
 Discard its arbitrary argument forwarding, tool translation and implicit
 routing. Riela's `GatewayTurnLifetime.swift` and `AgentGatewayNodeAdapter.swift`
 require cleanup on failure and success even when the consumer disappears.
@@ -219,7 +219,7 @@ retained borrowed values and compare every observable initially and after
 each step. A mutated expected reap count must fail. Record backend, bounds,
 initial states, seed and complete trace path. Shrink and replay failures
 before and after correction. Only a minimized regression belongs in
-`claude/tests`. Generated traces, executables and logs stay under `.raven`.
+`claude/tests`. Generated traces, executables and logs stay in Raven's output directory.
 
 ### Round 2 contract (supersedes anything above that disagrees)
 
@@ -260,8 +260,7 @@ No backwards compatibility is owed to any earlier Odin port.
 
 ## Offline acceptance matrix
 
-Use an absolute, directly launched deterministic local Odin fixture under
-`.raven` with isolated cwd, synthetic env, no credentials, network or real
+Use an absolute, directly launched deterministic local Odin fixture in Raven's output directory with isolated cwd, synthetic env, no credentials, network or real
 provider. Select behavior via fixture cwd. Assert received bytes internally
 and return fixed diagnostic codes. Never record input content.
 
@@ -282,15 +281,10 @@ and return fixed diagnostic codes. Never record input content.
 Later foreground checks from repository root after implementation:
 
 ```sh
-mise exec -- odin check claude -no-entry-point
-mise exec -- odin build claude/tests/fixture -out:.raven/claude-fixture
-mise exec -- odin test claude -out:.raven/claude-tests
-mise exec -- lean claude/proofs/Claude.lean
-mise exec -- .raven/raven-quint check claude/driver.qnt
-mise exec -- quint test claude/driver.qnt --match '_run$' --backend typescript --seed=12345
-mise exec -- quint run claude/driver.qnt --invariant=safe
-mise exec -- quint run claude/driver.qnt --invariant=progress
-mise exec -- odin build claude/replay -out:.raven/claude-replay
+mise exec -- odin check claude -vet -no-entry-point
+mise run test:process
+mise run verify:claude
+mise exec -- bin/raven verify claude
 ```
 
 Coordinator integrates trace generation, executable replay and `mise run test`.
