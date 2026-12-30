@@ -149,6 +149,11 @@ agy_tests :: proc() {
     cfg, dir := agy_case(mode, version, reuse)
     cfg.model = grant
     options := acp.Options{wire_version=version, turn_ms=3000, model_grant=grant}
+    // macOS gives a temporary directory that ends with a slash.
+    if reuse {
+     options.scratch_root = fmt.aprintf("%s/scratch-%d/", os.args[2], agy_counter)
+     assert(os.make_directory(options.scratch_root) == nil)
+    }
     fds := open_descriptors()
     out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {}, {}, context.allocator)
     if out.err.kind != .None || out.close_error.kind != .None || out.attempts != 1 { fmt.eprintln("agy ok turn:", out.err, out.close_error, out.attempts, mode, version, reuse) }

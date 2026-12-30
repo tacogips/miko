@@ -85,6 +85,8 @@ prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
  if process.now_ms() >= h.deadline { return {}, timeout_error() }
  root := h.options.scratch_root
  if root == "" { root = os.get_env("TMPDIR", h.alloc) }
+ // macOS ends TMPDIR with a slash.
+ if len(root) > 1 && root[len(root) - 1] == '/' { root = root[:len(root) - 1] }
  if !process.abs_clean(root) || process.under(root, h.config.working_dir) || process.under(h.config.working_dir, root) { return {}, {kind = .InvalidParams, message = "invalid scratch root"} }
  template := fmt.aprintf("%s/acp-XXXXXX", root, allocator = h.alloc)
  template_c, ok := process.to_cstr(template, h.alloc)
