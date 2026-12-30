@@ -10,5 +10,13 @@
     "process/stop.qnt": {"verify": ["safe", "progress"]}
   },
   "traces": {"tests/httpturn/stop_after_evidence.itf.json": "httpturn/replay"},
-  "skip": {"agent/tests/cancelled_event.itf.json": "A trace the replay must refuse. agent/tests/replay_controls.py runs it in verify:turn."}
+  "skip": {"agent/tests/cancelled_event.itf.json": "A trace the replay must refuse. agent/tests/replay_controls.py runs it in verify:turn."},
+  "replays": {
+    "acp/replay": {"inputs": []},
+    "claude/replay": {"inputs": []},
+    "codex/replay": {"inputs": []},
+    "cursor/replay": {"inputs": []},
+    "pi_rpc/replay": {"inputs": []},
+    "process/replay": {"inputs": []}
+  }
 }
