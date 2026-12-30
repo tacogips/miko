@@ -1,7 +1,7 @@
 package claude
 
 // Real-process tests: the driver launches the deterministic fixture built by
-//   mise exec -- odin build claude/tests/fixture -out:.raven/claude-fixture
+//   mise exec -- odin build claude/tests/fixture -out:"$RAVEN_RUN_DIR"/claude-fixture
 // from the repository root. No credentials, network or real provider.
 
 import "core:mem"

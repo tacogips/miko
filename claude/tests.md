@@ -4,7 +4,7 @@ Scope: `claude/` only. Odin dev-2026-12, macOS Metal. Offline: no credentials, n
 
 ## Status: nothing was compiled or run
 
-Every `odin`, `mise`, `lean` and `quint` invocation, and every shell write (`sed`, redirected `tee`), was refused for approval in this stage. Only Read, Write, Edit and read-only inspection worked. Every test below was written and reviewed by reading, then left unexecuted. Treat all of it as unverified until the coordinator runs the commands. No log exists under `.raven` for this stage. An unexecuted test is not evidence of a pass.
+Every `odin`, `mise`, `lean` and `quint` invocation, and every shell write (`sed`, redirected `tee`), was refused for approval in this stage. Only Read, Write, Edit and read-only inspection worked. Every test below was written and reviewed by reading, then left unexecuted. Treat all of it as unverified until the coordinator runs the commands. No log exists in Raven's output directory for this stage. An unexecuted test is not evidence of a pass.
 
 | Check | Status | Evidence |
 |---|---|---|
@@ -81,7 +81,7 @@ The new allocation tests were designed around one bug class, and review found it
 * `integration_driver_allocates_only_from_the_turn_scratch`: a tracking allocator under the scratch arena must be empty after destroy, with no bad frees.
 * `integration_only_allowed_environment_reaches_the_child`: synthetic secrets and `DYLD_INSERT_LIBRARIES` in the base environment never reach the fixture, which exits 96 on any foreign variable.
 * `integration_environment_override_of_path_is_applied_not_merged`.
-* `integration_claude_resolves_in_path_order_and_only_through_absolute_components`: uses symlinks under `.raven/claude-path-test` and does not spawn.
+* `integration_claude_resolves_in_path_order_and_only_through_absolute_components`: uses symlinks in `claude-path-test` inside the task's run directory and does not spawn.
 * `integration_byte_at_a_time_child_output_equals_burst_output`: a real child writing one byte at a time against a burst child.
 * `integration_cancel_racing_a_denial_emits_one_denial_and_nothing_after`.
 
@@ -90,16 +90,13 @@ The new allocation tests were designed around one bug class, and review found it
 Run from the repository root, in the foreground. Record exit status and the full log path for each.
 
 ```sh
-mkdir -p .raven
 mise exec -- odin check claude -vet -no-entry-point
-mise exec -- odin build claude/tests/fixture -out:.raven/claude-fixture
-mise exec -- odin test claude -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/claude-tests-debug
-mise exec -- odin test claude -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/claude-tests-speed
-# Descriptor-count assertions need a single test thread:
-mise exec -- odin test claude -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=claude.integration_many_turns_of_every_outcome_leak_nothing,claude.integration_one_session_serves_repeated_attempts -out:.raven/claude-tests-fd
+mise run test:process
+mise run verify:claude
+mise exec -- bin/raven verify claude
 ```
 
-The fixture must exist before `odin test claude`. Debug and speed builds both matter: the allocation sweeps and the bad-memory failure mode differ between them.
+`mise run test:process` builds the fixture before the native tests. The release suite also exercises the optimized allocation sweep and bad-memory checks.
 
 ## Known limitations and risks of unexecuted tests
 
@@ -144,13 +141,7 @@ Commands (repository root, foreground), in order:
 
 ```sh
 mise exec -- odin check claude -vet -no-entry-point
-mise exec -- odin build claude/tests/fixture -vet -out:.raven/claude-fixture
-mise exec -- odin test claude -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/claude-tests-debug
-mise exec -- odin test claude -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/claude-tests-speed
-mise exec -- .raven/raven lean prove claude/proofs/Claude.lean
-mise exec -- .raven/raven quint check claude/driver.qnt
-mise exec -- quint test claude/driver.qnt --match '_run$' --backend typescript --seed=12345 --out-itf '.raven/{test}.itf.json'
-mise exec -- quint run claude/driver.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript
-mise exec -- quint run claude/driver.qnt --invariant=progress --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript
-RAVEN_RUNNER=claude/replay mise exec -- .raven/raven quint test claude/driver.qnt safe 100 60 12345
+mise run test:process
+mise run verify:claude
+mise exec -- bin/raven verify claude
 ```

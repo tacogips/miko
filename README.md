@@ -7,9 +7,23 @@ membership does not imply an implemented live provider.
 
 ## Development
 
-Use Odin dev-2026-12. Clone recursively or run
-`git submodule update --init --checkout vendor/raven` before mise tasks.
-Raven provides the per-checkout output directory and verification tools. Generated binaries and traces go in `.raven`.
+Run these commands from the repository root.
+
+```sh
+git submodule update --init --checkout vendor/raven
+mise trust && mise install
+mise run build:raven
+bin/raven veil install --check
+mise run test
+```
+
+If Veil is missing, run `bin/raven veil install` once per machine before running the tests.
+Generated binaries and traces go to the directory printed by `bin/raven home`.
+In an old checkout, run `bin/raven builds unlink` once to remove the `.raven` link, or
+`mise run builds:migrate` first if that entry is a real directory.
+
+Run `mise run verify:formal` for all formal checks, `bin/raven verify --list` to list them,
+or `mise exec -- bin/raven verify codex` for one package.
 
 Run `mise run test:reference` with a sibling Noko checkout to compare
 `tests/vendors.tsv` byte for byte with the original Rust implementation.

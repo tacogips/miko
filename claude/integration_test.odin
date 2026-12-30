@@ -4,7 +4,7 @@ package claude
 // session handle, descriptor and memory hygiene across many turns, environment
 // isolation, PATH resolution order, and chunking equivalence at process level.
 // Fixture-backed tests need the binary from
-//   mise exec -- odin build claude/tests/fixture -out:.raven/claude-fixture
+//   mise exec -- odin build claude/tests/fixture -out:"$RAVEN_RUN_DIR"/claude-fixture
 // No credentials, network or real provider is used; secrets below are synthetic.
 
 import "core:c"

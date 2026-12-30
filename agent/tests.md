@@ -4,7 +4,7 @@ Scope: `agent/` only. Odin dev-2026-12, macOS Metal. Protocol 1.0.
 
 ## Status: nothing was compiled, run or proved
 
-Every `odin`, `quint` and `lean` invocation in this stage was refused pending approval, so no test result exists. Read-only `grep` and `ls` worked, and `grep` outside the repository was blocked. Treat every claim below as read-only review, not as a passing check. No log exists under `.raven` for this stage.
+Every `odin`, `quint` and `lean` invocation in this stage was refused pending approval, so no test result exists. Read-only `grep` and `ls` worked, and `grep` outside the repository was blocked. Treat every claim below as read-only review, not as a passing check. No log exists in Raven's output directory for this stage.
 
 | Check | Status | Evidence |
 |---|---|---|
@@ -18,22 +18,16 @@ Every `odin`, `quint` and `lean` invocation in this stage was refused pending ap
 
 ## Commands for the coordinator
 
-Run from the repository root, in the foreground, with logs under `.raven`. Record exit status, seed and bounds for each.
+Run from the repository root, in the foreground, with logs in Raven's output directory. Record exit status, seed and bounds for each.
 
 ```sh
-mkdir -p .raven
-odin check agent -vet -no-entry-point
-odin test agent -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-debug
-odin test agent -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/agent-speed
-.raven/raven lean prove agent/proofs/Saturation.lean
-.raven/raven lean prove agent/proofs/Agent.lean
-.raven/raven quint check agent/agent.qnt
-quint test agent/agent.qnt --match '_run$' --backend typescript --seed=12345
-RAVEN_RUNNER=agent/replay .raven/raven quint test agent/agent.qnt safe 100 60 12345
-quint run agent/agent.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+mise exec -- odin check agent -vet -no-entry-point
+mise run test:agent
+mise run verify:turn
+mise exec -- bin/raven verify agent
 ```
 
-`mise run test:agent` and `mise run verify:turn` run the same commands. Debug and speed builds both matter: the allocation sweep and bad-memory failure mode behave differently with and without optimization.
+`mise run test:agent` runs the native tests. `mise run verify:turn` retains the fixed-trace controls. The release suite also exercises the optimized allocation sweep and bad-memory checks.
 
 ## Round 2 tester pass (read-only; execution refused again)
 

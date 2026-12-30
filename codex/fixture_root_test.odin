@@ -7,8 +7,8 @@ import "core:testing"
 fixture_root :: proc(t: ^testing.T) -> (string, bool) {
  root := os.get_env_alloc("RAVEN_RUN_DIR", context.temp_allocator)
  if root == "" {
-  _ = os.make_directory(".raven")
-  root = ".raven"
+  testing.expect(t, false, "RAVEN_RUN_DIR is not set: run this suite through raven builds run")
+  return "", false
  }
  resolved, err := os.get_absolute_path(root, context.temp_allocator)
  if err != nil {

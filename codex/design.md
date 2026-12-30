@@ -6,7 +6,7 @@ Design review for Odin dev-2026-12 on macOS Metal. This is a contract for implem
 
 Expose a constructor such as `codex.driver(options: ^Options) -> agent.Driver`. Use the exact callbacks in [agent/types.odin](../agent/types.odin) with nil wait. [agent/design.md](../agent/design.md), [session.odin](../agent/session.odin) and [machine.odin](../agent/machine.odin) govern validation, attempts, synchronous delivery, redaction, final answer choice, close and outcome ownership. One call to `agent.run_turn` owns one connection, one thread and at most one prompt. No global session registry, background reader, shell, network client, script fallback or changes to other packages.
 
-Reviewed against the local snapshots under `.raven/reference/`:
+Reviewed against the local snapshots in `reference/` in Raven's output directory:
 
 | Source | Decision and reason |
 |---|---|
@@ -88,7 +88,7 @@ Use .InvalidParams for invalid inputs, .Process for spawn or observed abnormal e
 
 ## Offline acceptance matrix
 
-All subprocess rows use the real driver through agent.run_turn and a compiled synthetic local app-server in a fresh directory under .raven. The fixture independently parses stdin and asserts exact ordering, IDs, params, environment and cwd. It must fail on unexpected requests. Never invoke installed Codex or create credentials.
+All subprocess rows use the real driver through agent.run_turn and a compiled synthetic local app-server in a private run directory under Raven's output directory. The fixture independently parses stdin and asserts exact ordering, IDs, params, environment and cwd. It must fail on unexpected requests. Never invoke installed Codex or create credentials.
 
 | Check | Stimulus | Required observation |
 |---|---|---|
@@ -111,28 +111,18 @@ Lean in `codex/proofs/Codex.lean` should define typed IDs, optional scope pairs 
 
 Quint in `codex/driver.qnt` should independently model phases, pending method and ID, direction, both identities, bounded early queue, sent, evidence, event counts, cancellation, interrupt, verdict, uncertainty, group ownership, pipe closure, escalation and reap count. Start with op "init" and record every operation and input in its post-state. Check the invariants above over matching, foreign, missing and mistyped IDs, abstract deadline ticks and both settlement orders. Include deterministic _run cases for every lifecycle branch, including rollback, early terminal, ACK-only loss, collision, rejection, cancellation and overrun.
 
-In `codex/replay` use typed vendor/raven/quint-odin callbacks to feed only decoded inputs to the production transition function. Compare every observable initially and after each step. Copy borrowed rows before expiry. Replay fixed and sampled ITF traces. Mutating an expected correlation or reap count must produce a specific mismatch and nonzero exit. Retain seed, bounds, backend and failing path, shrink and reproduce before and after a fix. Only a minimized regression belongs under codex/tests. Keep generated artifacts and complete foreground logs under .raven.
+In `codex/replay` use typed vendor/raven/quint-odin callbacks to feed only decoded inputs to the production transition function. Compare every observable initially and after each step. Copy borrowed rows before expiry. Replay fixed and sampled ITF traces. Mutating an expected correlation or reap count must produce a specific mismatch and nonzero exit. Retain seed, bounds, backend and failing path, shrink and reproduce before and after a fix. Only a minimized regression belongs under codex/tests. Keep generated artifacts and complete foreground logs in Raven's output directory.
 
 Proposed coordinator commands from repository root after implementation, using existing tools and a fresh output directory for traces. Record each exit status and complete log path. Missing traces, skipped fixture runs and incomplete logs are not passes.
 
 ```sh
-mise exec -- odin check codex -no-entry-point -vet
-mise exec -- odin build codex/tests/fixture -vet -out:.raven/codex-fixture
-mise exec -- odin test codex -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/codex-debug
-mise exec -- odin test codex -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/codex-speed
-mise exec -- lean codex/proofs/Codex.lean
-mise exec -- quint typecheck codex/driver.qnt
-d=$(mktemp -d .raven/codex.XXXXXXXX)
-mise exec -- quint test codex/driver.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
-mise exec -- quint run codex/driver.qnt --invariant=safe --backend typescript --max-samples=1000 --max-steps=60 --seed=12345 --out-itf "$d/sample-{seq}.itf.json"
-mise exec -- odin build codex/replay -vet -out:"$d/replay"
-"$d/replay" "$d"/*_run.itf.json
-"$d/replay" "$d"/sample-*.itf.json
-"$d/replay" --mutate-reaps "$d"/*_run.itf.json
-mise run test
+mise exec -- odin check codex -vet -no-entry-point
+mise run test:codex
+mise run verify:codex
+mise exec -- bin/raven verify codex
 ```
 
-The mutation command is an expected failure. The coordinator owns task integration and the full suite. This design step creates no executable, fixture, model, proof or verification log.
+The mutation invocations inside `mise run verify:codex` must fail with their expected mismatch diagnostics. The coordinator owns task integration and the full suite. This design step creates no executable, fixture, model, proof or verification log.
 
 ## Access levels
 

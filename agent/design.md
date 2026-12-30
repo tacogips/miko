@@ -209,7 +209,16 @@ The scripted driver uses the same public callbacks as a provider. Consume a Scri
 * In `agent/proofs/Agent.lean` prove the clamp equations, idempotence, ordered bounds, capped doubling and decreasing remaining attempt budget over natural numbers for the unsigned input domain. Include the exhausted case with no advancement. No admits, sorry or added axioms. Compare production arithmetic to theorem boundary vectors. This proof alone says nothing about Odin compilation, memory safety or transport behavior.
 * In `agent/agent.qnt` define independent `safe` over acquisition, prompt count, event visibility, cancellation, retry budget, primary outcome and close count. Record `op = "init"` initially and each operation and all inputs in its post-state. Include fixed `success_run`, `open_failure_run`, `retry_exhausted_run`, `cancel_wait_run`, `partial_failure_run` and `close_failure_run`. Check no prompt without ownership, no retry after emission or cancellation, no double close and exactly one close for every terminal acquired session.
 * In `agent/replay` import `../../vendor/raven/quint-odin`. Use typed Driver callbacks to decode inputs separately from expected observables. Exercise the actual production transition routines used by run_turn, then cross-check complete scenarios through run_turn with the scripted driver. Compare every modeled observable at initialization and after every step. Never derive actual state from expected fields. Copy retained trace values before step arena release. A changed expected counter must fail replay. Preserve failure seed and path, shrink, reproduce and retain only minimized regression traces under `agent/tests`.
-* Later implementation checks from the repository root include `mise exec -- odin check agent -no-entry-point`, `mise exec -- odin test agent -out:.raven/agent-tests`, `mise exec -- lean agent/proofs/Agent.lean`, `mise exec -- quint test agent/agent.qnt`, `mise exec -- quint run agent/agent.qnt --invariant=safe` and `mise exec -- odin build agent/replay -out:.raven/agent-replay`. The coordinator integrates ITF generation, replay and `mise run test`. Keep generated outputs under `.raven`. Record foreground exit status and complete log path per command, plus model backend, bounds, seed and initial states. Report proof scope separately from sampled coverage. No executable checks are claimed by this design.
+* Run these checks from the repository root.
+
+  ```sh
+  mise exec -- odin check agent -vet -no-entry-point
+  mise run test:agent
+  mise run verify:turn
+  mise exec -- bin/raven verify agent
+  ```
+
+  Keep generated outputs in Raven's output directory. Record foreground exit status and complete log path per command, plus model backend, bounds, seed and initial states. Report proof scope separately from sampled coverage. No executable checks are claimed by this design.
 
 ### Design check log
 

@@ -3,7 +3,7 @@ package main
 // Replays ITF traces of process/stop.qnt against the production shutdown
 // machine (process/stop.odin, the same stop_step child.shutdown calls).
 //
-//   .raven/process-replay [--mutate-signals] trace.itf.json...
+//   process-replay [--mutate-signals] trace.itf.json...
 //
 // Each state's action input is only its `op` name; the expected observables
 // are read separately and compared field by field. The implementation state is

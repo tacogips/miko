@@ -1,11 +1,11 @@
 package codex
 
 // Real-process tests: the driver launches the synthetic fixture built by
-//   mise exec -- odin build codex/tests/fixture -vet -out:.raven/codex-fixture
+//   mise exec -- odin build codex/tests/fixture -vet -out:"$RAVEN_RUN_DIR"/codex-fixture
 // from the repository root and runs it through agent.run_turn. The fixture
 // parses stdin independently and exits with a fixed code on any mismatch, so a
 // wrong request byte surfaces here as a failed turn. No credentials, network
-// or real provider is involved; every directory lives under .raven.
+// or real provider is involved; every directory lives under RAVEN_RUN_DIR.
 
 import "core:c"
 import "core:fmt"
