@@ -87,13 +87,13 @@ shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 work="$RAVEN_RUN_DIR"
-mkdir "$work/ok" "$work/ignore_term" "$work/effort_medium"
+mkdir "$work/ok" "$work/ignore_term" "$work/effort_medium" "$work/conversation_create" "$work/conversation_resume" "$work/conversation_missing" "$work/conversation_conflict" "$work/conversation_wrong"
 odin build claude/tests/fixture -vet -out:"$work/claude-fixture"
 modes=$(python3 -B scripts/check_modes.py modes)
 for mode in $modes; do
   odin test claude -vet -o:"$mode" -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/claude-tests"
   odin build tests/process -vet -o:"$mode" -out:"$work/consumer"
-  python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/claude-fixture" "$work/ok" "$work/ignore_term" "$work/effort_medium"
+  python -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=15,check=True)' "$work/consumer" "$work/claude-fixture" "$work/ok" "$work/ignore_term" "$work/effort_medium" "$work/conversation_create" "$work/conversation_resume" "$work/conversation_missing" "$work/conversation_conflict" "$work/conversation_wrong"
 done
 '''
 
@@ -148,6 +148,15 @@ for flag in --mutate-reaps --mutate-correlation; do
   test "$status" -eq 1
   grep -q mismatch "$work/negative"
 done
+
+mkdir "$work/steer"
+steer_mode=$(python3 -B scripts/check_modes.py binary)
+odin build codex/replay/steer -vet -o:"$steer_mode" -out:"$work/steer-replay"
+quint test codex/steer.qnt --main steer --match '_run$' --backend typescript --seed=12345 --out-itf "$work/steer/{test}.itf.json"
+set -- "$work"/steer/*_run.itf.json
+test "$#" -eq 5
+"$work/steer-replay" "$@"
+
 '''
 
 [tasks."test:codex"]

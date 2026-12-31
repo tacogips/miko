@@ -26,3 +26,35 @@ observe_peer :: proc(handle: rawptr) -> (observation: Peer_Observation, availabl
 	}
 	return Peer_Observation{has_denials = h.core.denials > 0, thread_id_bytes = len(h.thread_id)}, true
 }
+
+// Interruption_Receipt describes the accepted terminal and evidence seen by
+// the prompt. A separate successful close is required to establish cleanup.
+Interruption_Receipt :: enum u8 {Unavailable, Interrupted_No_Tools}
+
+// observe_interruption copies a receipt after prompt returns and before close
+// begins. The serialized owner must pass the exact live handle from a
+// successful driver open. Nil, pre-prompt and synchronous prompt callbacks
+// yield Unavailable. Foreign, stale, concurrent and closing handles are
+// unsupported. This reads the handle without polling or changing it.
+observe_interruption :: proc(handle: rawptr) -> Interruption_Receipt {
+	h := (^Handle)(handle)
+	if h == nil || h.closed || h.busy {
+		return .Unavailable
+	}
+	c := &h.core
+	if !c.handle_out || c.closed || !c.prompted || !c.sent || !c.thread_bound || !c.turn_bound || !c.acked ||
+	   h.thread_id == "" || h.turn_id == "" || c.phase != .Stopped || !c.sealed || !c.done || c.pending != 0 ||
+	   c.terminal != .Interrupted || c.verdict != .Cancelled || c.reason != .Cancelled ||
+	   c.rejected || c.unknown || c.retryable || c.granted {
+		return .Unavailable
+	}
+	if h.sink_stopped || h.lost || h.reap_fault || h.reaped || h.overrun || h.eof || c.unconsumed ||
+	   (c.exited && !c.clean) || h.fail_code != 0 || h.rejects != 0 {
+		return .Unavailable
+	}
+	if h.receipt_tool_activity || c.tool_seen || c.denials != 0 || h.tools.counts != {} ||
+	   h.steer.uncertain || h.steer.pending != 0 || h.steer.write != .None || h.steer.binding != 0 {
+		return .Unavailable
+	}
+	return .Interrupted_No_Tools
+}

@@ -796,6 +796,14 @@ on_result :: proc(r: ^Run, v: wire.Json) {
 		latch(r, .Process, 0, "provider reported failure", .Provider_Fail)
 		return
 	}
+	if r.h.conversation != .Ephemeral {
+		session, present, valid := wire.json_string(v, "session_id")
+		if !present || !valid || !valid_conversation_id(session) ||
+		   (r.h.conversation == .Resume && session != string(r.h.resume_id)) {
+			protocol(r, P_SESSION_CONFLICT, "missing or inconsistent continuation event")
+			return
+		}
+	}
 	if mode_missing(r) {
 		protocol(r, P_ACCESS_MODE, "success without a confirmed access mode")
 		return

@@ -1,8 +1,7 @@
 package codex
 
-// Offline checks of observe_peer against the two source facts, fed through the
-// production frame pipeline. The separate consumer under tests/consumer covers
-// the exported driver against the local fixture.
+// Feed the production frame pipeline and check the read-only projections.
+// The separate consumer under tests/consumer covers real driver handles.
 
 import "core:mem"
 import "core:strings"
@@ -135,5 +134,41 @@ test_observe_counts_decoded_thread_id_bytes :: proc(t: ^testing.T) {
 		testing.expect_value(t, h.core.phase, Phase.Ready)
 		expect_observation(t, h, false, c.bytes)
 		rig_close(&r)
+	}
+}
+
+@(test)
+test_interruption_receipt_vetoes_conflicting_facts :: proc(t: ^testing.T) {
+	r: Rig
+	if !testing.expect(t, rig_open(&r)) {return}
+	defer rig_close(&r)
+	h := r.h
+	to_active(h)
+	feed_line(h, `{"method":"turn/completed","params":{` + SCOPE + `,"turn":{"id":"turn-1","status":"interrupted"}}}`)
+	// A decoded terminal without a completed decision cannot issue a receipt.
+	testing.expect_value(t, observe_interruption(h), Interruption_Receipt.Unavailable)
+	step(h, .Decide)
+	before, after: [size_of(Handle)]u8
+	mem.copy(&before, h, size_of(Handle))
+	for _ in 0 ..< 2 {
+		testing.expect_value(t, observe_interruption(h), Interruption_Receipt.Interrupted_No_Tools)
+	}
+	mem.copy(&after, h, size_of(Handle))
+	testing.expect(t, before == after)
+
+	// Contradictions isolated here are unreachable in a normal clean prompt.
+	vetoes := [?]^bool{&h.core.granted, &h.core.rejected, &h.core.retryable, &h.core.unknown,
+	                  &h.core.tool_seen, &h.lost, &h.reap_fault, &h.overrun, &h.steer.uncertain}
+	for veto in vetoes {
+		veto^ = true
+		testing.expect_value(t, observe_interruption(h), Interruption_Receipt.Unavailable)
+		veto^ = false
+	}
+	counts := &h.tools.counts
+	tool_counts := [?]^u32{&counts.started, &counts.finished, &counts.failed, &counts.denied}
+	for count in tool_counts {
+		count^ = 1
+		testing.expect_value(t, observe_interruption(h), Interruption_Receipt.Unavailable)
+		count^ = 0
 	}
 }

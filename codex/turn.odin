@@ -103,7 +103,11 @@ pump :: proc(h: ^Handle, deadline_ms: u64, open_mode: bool) {
 		}
 		limit := deadline_ms
 		if h.core.phase == .Settling {
-			limit = min(limit, h.settle_end_ms)
+			settle := h.settle_end_ms
+			when ODIN_TEST {
+				if h.settle_limit_probe != nil {settle = h.settle_limit_probe(h)}
+			}
+			limit = min(limit, settle)
 		}
 		if now >= limit {
 			if h.fail_code == 0 {
@@ -124,6 +128,11 @@ pump :: proc(h: ^Handle, deadline_ms: u64, open_mode: bool) {
 			return
 		}
 
+		if !open_mode {
+			steer_poll(h, now, limit)
+			if h.core.phase == .Stopped {return}
+			if h.steer.pending != 0 {limit = min(limit, h.steer.deadline_ms)}
+		}
 		want_in := process.stdin_open(&h.child) && h.out_off < h.outbox.n
 		want_out := process.stdout_open(&h.child) && !h.eof
 		timeout := min(u64(process.POLL_SLICE_MS), process.remaining_ms(limit, now))
@@ -315,6 +324,9 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 		fault(h, .Internal, 0)
 	}
 	step(h, .Decide)
+	if h.steer.uncertain {
+		return {}, agent.tool_ledger_error(&h.tools, make_error(.Transport, h.fail_code, "steer outcome unavailable", true))
+	}
 	if h.core.verdict != .Success {
 		return agent.Turn_Result{}, agent.tool_ledger_error(&h.tools, outcome_error(h))
 	}

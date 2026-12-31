@@ -4,6 +4,7 @@
     "acp/exposure.qnt": {"verify": ["safe"]},
     "claude/driver.qnt": {"verify": ["safe", "progress"]},
     "codex/driver_bounded.qnt": {"init": "init", "step": "step_bounded", "verify": ["safe"]},
+    "codex/steer.qnt": {"verify": ["safe"]},
     "cursor/driver.qnt": {"verify": ["safe"]},
     "httpturn/settlement.qnt": {"verify": ["safe"]},
     "pi_rpc/recovery.qnt": {"verify": ["safe"]},
@@ -14,7 +15,8 @@
   "replays": {
     "acp/replay": {"inputs": []},
     "claude/replay": {"inputs": []},
-    "codex/replay": {"inputs": []},
+    "codex/replay": {"models": ["codex/driver.qnt"], "inputs": []},
+    "codex/replay/steer": {"models": ["codex/steer.qnt"], "inputs": []},
     "cursor/replay": {"inputs": []},
     "pi_rpc/replay": {"inputs": []},
     "process/replay": {"inputs": []}

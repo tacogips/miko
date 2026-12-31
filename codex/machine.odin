@@ -11,6 +11,18 @@ package codex
 
 EARLY_MAX_DEFAULT :: 256
 
+// Steer serializes one optional follow-up alongside the original turn.
+// Its request ID is independent of Core.pending (the handshake/interrupt).
+Steer_Write :: enum u8 {None, Queued, Partial, Sent}
+
+Steer_State :: struct {
+	binding: Steer_Binding,
+	last, pending: u32,
+	deadline_ms: u64,
+	write: Steer_Write,
+	uncertain: bool,
+}
+
 Phase :: enum u8 {
 	Fresh,
 	Spawned,
@@ -697,4 +709,20 @@ core_safe :: proc(c: ^Core) -> bool {
 		return false
 	}
 	return true
+}
+
+// A definitive reply can settle only the fully written matching request.
+steer_reply_result :: proc(write: Steer_Write, matched, accepted, rejected: bool) -> Steer_Result {
+	if write != .Sent || !matched || accepted == rejected {return .Unknown}
+	return .Delivered if accepted else .Failed
+}
+
+// Lost transport has a definite result only before the first byte.
+steer_lost_result :: proc(write: Steer_Write) -> Steer_Result {
+	switch write {
+	case .None: return .None
+	case .Queued: return .Failed
+	case .Partial, .Sent: return .Unknown
+	}
+	return .Unknown
 }

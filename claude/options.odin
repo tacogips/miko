@@ -13,6 +13,33 @@ import "../agent"
 import "../process"
 import "../wire"
 
+Conversation_Mode :: enum u8 {Ephemeral, Create, Resume}
+
+Conversation_Options :: struct {
+	mode: Conversation_Mode,
+	resume_id: string,
+}
+
+MAX_CONVERSATION_ID :: 256
+
+valid_conversation_id :: proc(id: string) -> bool {
+	if len(id) == 0 || len(id) > MAX_CONVERSATION_ID {return false}
+	for c,i in transmute([]u8)id {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {continue}
+		if i == 0 || (c != '_' && c != '-') {return false}
+	}
+	return true
+}
+
+@(private)
+valid_conversation :: proc(options: Conversation_Options) -> bool {
+	switch options.mode {
+	case .Ephemeral, .Create: return options.resume_id == ""
+	case .Resume: return valid_conversation_id(options.resume_id)
+	}
+	return false
+}
+
 // Options bounds one driver. Zero fields select defaults. The caller keeps the
 // value immutable for the synchronous run; open snapshots it.
 Options :: struct {
@@ -21,6 +48,7 @@ Options :: struct {
 	reap_ms:         u64, // KILL-to-reap budget before CloseTimeout (default 2000)
 	max_frame_bytes: u64, // one stdout line or the stdin request (default 1 MiB)
 	max_turn_bytes:  u64, // cumulative stdout and retained answer (default 16 MiB)
+	conversation:    Conversation_Options,
 }
 
 DEFAULT_TIMEOUT_MS :: 120_000
@@ -53,6 +81,9 @@ Handle :: struct {
 	effort:        agent.Effort, // Unset or Medium only; fixed at open
 	system_prompt: string,
 	access:        agent.Access_Level, // fixed at open
+	conversation: Conversation_Mode,
+	resume_id:    cstring, // owned by the session scratch arena
+	observed_id:  string,  // successful event, live through the core copy
 	closed, busy:  bool,
 	scratch:       mem.Allocator, // the allocator given to open_session
 	// lifetime: owned by the turn scratch arena behind `scratch`, never by
@@ -164,8 +195,8 @@ CLAUDE_NAME :: "claude"
 // with the longest permitted model and env_bytes of environment storage must
 // fit the shared budget for every component, validated before the first hit.
 // Only regular, executable files match, so a directory named claude is skipped.
-resolve_claude :: proc(path: string, a: mem.Allocator, env_bytes := 0, model_len := MODEL_MAX_BYTES, medium := false, access: agent.Access_Level = .Locked) -> (exe: cstring, err: agent.Agent_Error) {
-	overhead := argv_storage_bytes(0, model_len, medium, access) + env_bytes
+resolve_claude :: proc(path: string, a: mem.Allocator, env_bytes := 0, model_len := MODEL_MAX_BYTES, medium := false, access: agent.Access_Level = .Locked, conversation: Conversation_Options = {}) -> (exe: cstring, err: agent.Agent_Error) {
+	overhead := argv_storage_bytes(0, model_len, medium, access, conversation) + env_bytes
 	found, fault := process.find_executable(path, CLAUDE_NAME, overhead, process.ARG_ENV_BYTES_LIMIT, a)
 	switch fault {
 	case .None:
@@ -188,8 +219,11 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	if cancel_requested(cancel) {
 		return nil, make_error(.Cancelled, 0, "cancelled")
 	}
-	limits, limits_ok := resolve_options((^Options)(ctx))
-	if !limits_ok {
+	options := (^Options)(ctx)
+	conversation: Conversation_Options
+	if options != nil {conversation = options.conversation}
+	limits, limits_ok := resolve_options(options)
+	if !limits_ok || !valid_conversation(conversation) {
 		return nil, make_error(.InvalidParams, 0, "invalid driver options")
 	}
 	if config.protocol_version != agent.AGENT_PROTOCOL_VERSION {
@@ -264,7 +298,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	}
 	count := plan.count
 	env_total := plan.bytes
-	if argv_entries(true, medium, config.access) + count >process.ARG_ENV_ENTRY_LIMIT {
+	if argv_entries(true, medium, config.access, conversation) + count >process.ARG_ENV_ENTRY_LIMIT {
 		return nil, make_error(.InvalidParams, 0, "too many arguments")
 	}
 	if env_total > process.ARG_ENV_BYTES_LIMIT {
@@ -278,7 +312,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		if !found {
 			return nil, make_error(.EnvNotProvided, 0, "PATH required to resolve claude")
 		}
-		resolved, rerr := resolve_claude(path, scratch, env_total, model_budget, medium, config.access)
+		resolved, rerr := resolve_claude(path, scratch, env_total, model_budget, medium, config.access, conversation)
 		if rerr.kind != .None {
 			return nil, rerr
 		}
@@ -287,7 +321,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		if config.executable[0] != '/' || !process.valid_text(config.executable) {
 			return nil, make_error(.InvalidParams, 0, "executable must be absolute or claude")
 		}
-		if argv_storage_bytes(len(config.executable), model_budget, medium, config.access) + env_total > process.ARG_ENV_BYTES_LIMIT {
+		if argv_storage_bytes(len(config.executable), model_budget, medium, config.access, conversation) + env_total > process.ARG_ENV_BYTES_LIMIT {
 			return nil, make_error(.InvalidParams, 0, "executable exceeds the size limit")
 		}
 		cs, ok := process.to_cstr(config.executable, scratch)
@@ -324,6 +358,17 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		process.wipe_envp(envp)
 		return nil, make_error(.OutOfMemory, 0, "")
 	}
+	if conversation.mode == .Resume {
+		resume_id, copied := process.to_cstr(conversation.resume_id, scratch)
+		if !copied {
+			wire.wipe_string(model)
+			wire.wipe_string(sys)
+			process.wipe_envp(envp)
+			return nil, make_error(.OutOfMemory, 0, "")
+		}
+		h.resume_id = resume_id
+	}
+	h.conversation = conversation.mode
 	h.scratch = scratch
 	h.limits = limits
 	h.exe = exe
@@ -344,6 +389,10 @@ close_session :: proc(handle: rawptr, scratch: mem.Allocator) -> agent.Agent_Err
 		return make_error(.Internal, 0, "invalid session handle")
 	}
 	h.closed = true
+	wire.wipe_string(h.observed_id)
+	h.observed_id = ""
+	wire.wipe_string(string(h.resume_id))
+	h.resume_id = nil
 	// The instructions block is caller data: wipe it, and drop the reference
 	// so a stale handle can never encode it again.
 	wire.wipe_string(h.system_prompt)

@@ -5,17 +5,15 @@ package httpturn
 
 import "core:math"
 import "core:mem"
-import "core:unicode/utf8"
 import "../agent"
 import "../wire"
 
-@(private = "file")
+@(private)
 Dec :: struct {
 	req:       ^Decisions_Request,
 	dec:       Decision,
 	violation: Answer_Violation,
 	refused:   bool,
-	// Parsed question criteria used while validating answers.
 }
 
 @(private = "file")
@@ -23,549 +21,6 @@ has_prefix :: proc(s, prefix: string) -> bool {
 	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
 }
 
-@(private = "file")
-rune_count :: proc(s: string) -> int {
-	n := 0
-	for _ in s {
-		n += 1
-	}
-	return n
-}
-
-@(private = "file")
-content :: proc(v: wire.Json) -> bool {
-	switch v.kind {
-	case .Null:
-		return false
-	case .String:
-		return !agent.is_blank(v.text)
-	case .Array, .Object:
-		return len(v.items) > 0
-	case .Bool, .Number:
-		return true
-	}
-	return true
-}
-
-@(private = "file")
-key_valid :: proc(k: string) -> bool {
-	if len(k) == 0 || len(k) > 64 {
-		return false
-	}
-	for i in 0 ..< len(k) {
-		c := k[i]
-		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
-
-// Index order of keys, ascending by bytes.
-@(private = "file")
-order_of :: proc(keys: []string, a: mem.Allocator) -> ([]int, bool) {
-	order, err := make([]int, len(keys), a)
-	if err != nil {
-		return nil, false
-	}
-	for i in 0 ..< len(order) {
-		j := i
-		for j > 0 && keys[order[j - 1]] > keys[i] {
-			order[j] = order[j - 1]
-			j -= 1
-		}
-		order[j] = i
-	}
-	return order, true
-}
-
-@(private = "file")
-has_duplicate :: proc(keys: []string, order: []int) -> bool {
-	for i in 1 ..< len(order) {
-		if keys[order[i]] == keys[order[i - 1]] {
-			return true
-		}
-	}
-	return false
-}
-
-@(private = "file")
-Checker :: struct {
-	tmp:    mem.Allocator,
-	family: Model_Family,
-	assets: []Asset,
-	refs:   []bool,
-	oom:    bool,
-	viol:   Request_Violation,
-}
-
-@(private = "file")
-parse_blob :: proc(c: ^Checker, text: string, bad: Request_Violation) -> (v: wire.Json, ok: bool) {
-	json, fail := wire.json_parse(text, c.tmp)
-	switch fail {
-	case .None:
-		return json, true
-	case .Memory:
-		c.oom = true
-	case .Depth:
-		c.viol = .Depth
-	case .Syntax, .Duplicate, .Too_Large:
-		c.viol = bad
-	}
-	return {}, false
-}
-
-@(private = "file")
-scan :: proc(c: ^Checker, v: wire.Json, perplexity_scan: bool) -> bool {
-	switch v.kind {
-	case .String:
-		for a, i in c.assets {
-			if a.key == v.text {
-				c.refs[i] = true
-			}
-		}
-	case .Array:
-		for item in v.items {
-			if !scan(c, item, perplexity_scan) {
-				return false
-			}
-		}
-	case .Object:
-		if perplexity_scan && c.family == .Perplexity {
-			if t, found := wire.json_get(v, "type"); found && t.kind == .String && t.text == "image_url" {
-				c.viol = .InvalidReference
-				return false
-			}
-		}
-		for item in v.items {
-			if !scan(c, item, perplexity_scan) {
-				return false
-			}
-		}
-	case .Null, .Bool, .Number:
-	}
-	return true
-}
-
-@(private = "file")
-blob :: proc(c: ^Checker, text: string, bad: Request_Violation, perplexity_scan: bool) -> (wire.Json, bool) {
-	v, ok := parse_blob(c, text, bad)
-	if !ok {
-		return {}, false
-	}
-	if !scan(c, v, perplexity_scan) {
-		return {}, false
-	}
-	return v, true
-}
-
-// Validates the whole request. On failure c.viol or c.oom says why.
-@(private = "file")
-validate_decisions :: proc(c: ^Checker, req: Decisions_Request) -> bool {
-	c.family = req.family
-	c.assets = req.assets
-	refs, rerr := make([]bool, len(req.assets), c.tmp)
-	if rerr != nil {
-		c.oom = true
-		return false
-	}
-	c.refs = refs
-	if agent.is_blank(req.model) || len(req.questions) == 0 || agent.is_blank(req.state) {
-		c.viol = .MissingRequired
-		return false
-	}
-	if !agent.valid_model(req.model) || req.family > .TypeSafeJev || !utf8.valid_string(req.session_id) || !utf8.valid_string(req.user) {
-		c.viol = .InvalidConfig
-		return false
-	}
-	if rune_count(req.session_id) > 256 || rune_count(req.user) > 256 {
-		c.viol = .InvalidConfig
-		return false
-	}
-	// State: a string, a nonempty object or a nonempty array of parts.
-	state, ok := parse_blob(c, req.state, .InvalidState)
-	if !ok {
-		return false
-	}
-	switch state.kind {
-	case .String:
-		if agent.is_blank(state.text) {
-			c.viol = .MissingRequired
-			return false
-		}
-		for a, i in req.assets {
-			if a.key == state.text {
-				refs[i] = true
-			}
-		}
-	case .Object:
-		if len(state.items) == 0 {
-			c.viol = .MissingRequired
-			return false
-		}
-		for item in state.items {
-			if !scan(c, item, true) {
-				return false
-			}
-		}
-	case .Array:
-		if len(state.items) == 0 {
-			c.viol = .MissingRequired
-			return false
-		}
-		for part in state.items {
-			switch part.kind {
-			case .String:
-				for a, i in req.assets {
-					if a.key == part.text {
-						refs[i] = true
-					}
-				}
-			case .Object:
-				t, tpresent, tok := wire.json_string(part, "type")
-				img, has_img := wire.json_get(part, "image_url")
-				url := ""
-				url_present := false
-				url_ok := false
-				if has_img && img.kind == .Object {
-					url, url_present, url_ok = wire.json_string(img, "url")
-				}
-				if !tok || !tpresent || t != "image_url" || len(part.items) != 2 || !has_img || img.kind != .Object || !url_present || !url_ok || len(img.items) != 1 {
-					c.viol = .InvalidState
-					return false
-				}
-				if c.family == .Perplexity {
-					c.viol = .InvalidReference
-					return false
-				}
-				for a, i in req.assets {
-					if a.key == url {
-						refs[i] = true
-					}
-				}
-			case .Null, .Bool, .Number, .Array:
-				c.viol = .InvalidState
-				return false
-			}
-		}
-	case .Null, .Bool, .Number:
-		c.viol = .InvalidState
-		return false
-	}
-	// Questions, in key order. Keys are 1 to 64 safe characters and unique.
-	qkeys, kerr := make([]string, len(req.questions), c.tmp)
-	if kerr != nil {
-		c.oom = true
-		return false
-	}
-	for q, i in req.questions {
-		if !key_valid(q.key) {
-			c.viol = .InvalidKey
-			return false
-		}
-		qkeys[i] = q.key
-	}
-	qorder, qok := order_of(qkeys, c.tmp)
-	if !qok {
-		c.oom = true
-		return false
-	}
-	if has_duplicate(qkeys, qorder) {
-		c.viol = .InvalidKey
-		return false
-	}
-	for q in req.questions {
-		switch q.kind {
-		case .Noul:
-			has_i := q.instructions != ""
-			has_c := q.yes != "" || q.no != ""
-			if (!has_i && !has_c) || (has_c && (q.yes == "" || q.no == "")) {
-				c.viol = .InvalidQuestion
-				return false
-			}
-			if has_i {
-				v, vok := blob(c, q.instructions, .InvalidQuestion, true)
-				if !vok {
-					return false
-				}
-				if !content(v) {
-					c.viol = .InvalidQuestion
-					return false
-				}
-			}
-			if has_c {
-				for text in ([2]string{q.yes, q.no}) {
-					v, vok := blob(c, text, .InvalidQuestion, true)
-					if !vok {
-						return false
-					}
-					if v.kind == .Null {
-						c.viol = .InvalidQuestion
-						return false
-					}
-				}
-			}
-		case .Choice:
-			if len(q.choices) < 2 {
-				c.viol = .InvalidQuestion
-				return false
-			}
-			ckeys, cerr := make([]string, len(q.choices), c.tmp)
-			if cerr != nil {
-				c.oom = true
-				return false
-			}
-			for ch, i in q.choices {
-				if agent.is_blank(ch.key) {
-					c.viol = .InvalidQuestion
-					return false
-				}
-				ckeys[i] = ch.key
-				v, vok := blob(c, ch.json, .InvalidQuestion, true)
-				if !vok {
-					return false
-				}
-				if v.kind == .Null {
-					c.viol = .InvalidQuestion
-					return false
-				}
-			}
-			corder, cok := order_of(ckeys, c.tmp)
-			if !cok {
-				c.oom = true
-				return false
-			}
-			if has_duplicate(ckeys, corder) {
-				c.viol = .InvalidQuestion
-				return false
-			}
-			if q.instructions != "" {
-				if _, vok := blob(c, q.instructions, .InvalidQuestion, true); !vok {
-					return false
-				}
-			}
-		case .Score:
-			if len(q.scores) == 0 {
-				c.viol = .InvalidQuestion
-				return false
-			}
-			for text in q.scores {
-				v, vok := blob(c, text, .InvalidQuestion, true)
-				if !vok {
-					return false
-				}
-				if !content(v) {
-					c.viol = .InvalidQuestion
-					return false
-				}
-			}
-			if q.instructions != "" {
-				if _, vok := blob(c, q.instructions, .InvalidQuestion, true); !vok {
-					return false
-				}
-			}
-		case .Box:
-			if c.family == .Perplexity {
-				c.viol = .UnsupportedQuestion
-				return false
-			}
-			v, vok := blob(c, q.instructions, .InvalidQuestion, true)
-			if !vok {
-				return false
-			}
-			if !content(v) {
-				c.viol = .InvalidQuestion
-				return false
-			}
-		}
-	}
-	akeys, aerr := make([]string, len(req.assets), c.tmp)
-	if aerr != nil {
-		c.oom = true
-		return false
-	}
-	for a, i in req.assets {
-		akeys[i] = a.key
-	}
-	aorder, aok := order_of(akeys, c.tmp)
-	if !aok {
-		c.oom = true
-		return false
-	}
-	if has_duplicate(akeys, aorder) {
-		c.viol = .InvalidAsset
-		return false
-	}
-	for a, i in req.assets {
-		fmt_ok := a.format == "png" || a.format == "jpg" || a.format == "jpeg"
-		if len(a.key) == 0 || !refs[i] || !fmt_ok || !agent.valid_base64(a.data_base64) {
-			c.viol = .InvalidAsset
-			return false
-		}
-	}
-	for text in ([2]string{req.provider, req.trace}) {
-		if text == "" {
-			continue
-		}
-		if _, vok := parse_blob(c, text, .InvalidConfig); !vok {
-			return false
-		}
-	}
-	return true
-}
-
-@(private = "file")
-write_blob :: proc(o: ^Out, text: string, tmp: mem.Allocator) {
-	out_json_text(o, text, tmp)
-}
-
-// Serializes a validated request with sorted keys.
-@(private = "file")
-write_request :: proc(o: ^Out, req: Decisions_Request, tmp: mem.Allocator) -> bool {
-	out_byte(o, '{')
-	if len(req.assets) > 0 {
-		akeys, aerr := make([]string, len(req.assets), tmp)
-		if aerr != nil {
-			o.oom = true
-			return false
-		}
-		for a, i in req.assets {
-			akeys[i] = a.key
-		}
-		order, order_ok := order_of(akeys, tmp)
-		if !order_ok {
-			o.oom = true
-			return false
-		}
-		out_raw(o, "\"assets\":{")
-		for idx, n in order {
-			if n > 0 {
-				out_byte(o, ',')
-			}
-			a := req.assets[idx]
-			out_key(o, a.key)
-			out_raw(o, "{\"data_base64\":")
-			out_str(o, a.data_base64)
-			out_raw(o, ",\"format\":")
-			out_str(o, a.format)
-			out_byte(o, '}')
-		}
-		out_raw(o, "},")
-	}
-	out_raw(o, "\"model\":")
-	out_str(o, req.model)
-	if req.provider != "" {
-		out_raw(o, ",\"provider\":")
-		write_blob(o, req.provider, tmp)
-	}
-	out_raw(o, ",\"questions\":{")
-	qkeys, qkerr := make([]string, len(req.questions), tmp)
-	if qkerr != nil {
-		o.oom = true
-		return false
-	}
-	for q, i in req.questions {
-		qkeys[i] = q.key
-	}
-	qorder, qorder_ok := order_of(qkeys, tmp)
-	if !qorder_ok {
-		o.oom = true
-		return false
-	}
-	for idx, n in qorder {
-		if n > 0 {
-			out_byte(o, ',')
-		}
-		q := req.questions[idx]
-		out_key(o, q.key)
-		out_byte(o, '{')
-		switch q.kind {
-		case .Noul:
-			if q.yes != "" {
-				out_raw(o, "\"criteria\":{\"false\":")
-				write_blob(o, q.no, tmp)
-				out_raw(o, ",\"true\":")
-				write_blob(o, q.yes, tmp)
-				out_byte(o, '}')
-				if q.instructions != "" {
-					out_byte(o, ',')
-				}
-			}
-			if q.instructions != "" {
-				out_raw(o, "\"instructions\":")
-				write_blob(o, q.instructions, tmp)
-			}
-			out_raw(o, ",\"type\":\"noul\"")
-		case .Choice:
-			out_raw(o, "\"criteria\":{")
-			ckeys, ckerr := make([]string, len(q.choices), tmp)
-			if ckerr != nil {
-				o.oom = true
-				return false
-			}
-			for ch, i in q.choices {
-				ckeys[i] = ch.key
-			}
-			corder, corder_ok := order_of(ckeys, tmp)
-			if !corder_ok {
-				o.oom = true
-				return false
-			}
-			for cidx, cn in corder {
-				if cn > 0 {
-					out_byte(o, ',')
-				}
-				out_key(o, q.choices[cidx].key)
-				write_blob(o, q.choices[cidx].json, tmp)
-			}
-			out_byte(o, '}')
-			if q.instructions != "" {
-				out_raw(o, ",\"instructions\":")
-				write_blob(o, q.instructions, tmp)
-			}
-			out_raw(o, ",\"type\":\"choice\"")
-		case .Score:
-			out_raw(o, "\"criteria\":[")
-			for text, sn in q.scores {
-				if sn > 0 {
-					out_byte(o, ',')
-				}
-				write_blob(o, text, tmp)
-			}
-			out_byte(o, ']')
-			if q.instructions != "" {
-				out_raw(o, ",\"instructions\":")
-				write_blob(o, q.instructions, tmp)
-			}
-			out_raw(o, ",\"type\":\"score\"")
-		case .Box:
-			out_raw(o, "\"instructions\":")
-			write_blob(o, q.instructions, tmp)
-			out_raw(o, ",\"type\":\"box\"")
-		}
-		out_byte(o, '}')
-	}
-	out_byte(o, '}')
-	if req.session_id != "" {
-		out_raw(o, ",\"session_id\":")
-		out_str(o, req.session_id)
-	}
-	out_raw(o, ",\"state\":")
-	write_blob(o, req.state, tmp)
-	if req.trace != "" {
-		out_raw(o, ",\"trace\":")
-		write_blob(o, req.trace, tmp)
-	}
-	if req.user != "" {
-		out_raw(o, ",\"user\":")
-		out_str(o, req.user)
-	}
-	out_byte(o, '}')
-	return out_ok(o)
-}
-
-// --- response ----------------------------------------------------------------------
 
 @(private = "file")
 date_suffix :: proc(s: string) -> bool {
@@ -634,7 +89,7 @@ probability :: proc(v: f64) -> bool {
 	return v == v && v >= 0 && v <= 1
 }
 
-@(private = "file")
+@(private)
 number_at :: proc(v: wire.Json, key: string) -> (f: f64, present: bool, ok: bool) {
 	item, found := wire.json_get(v, key)
 	if !found || item.kind == .Null {
@@ -659,23 +114,17 @@ canonical_index :: proc(k: string, n: int) -> bool {
 	return v < n
 }
 
-@(private = "file")
-dup :: proc(d: ^Dec, s: string, a: mem.Allocator) -> (string, bool) {
-	out, ok := agent.dup_string(s, a)
-	return out, ok
-}
-
 // Decodes one answer into an owned Answer. violation is set on a bad value.
-@(private = "file")
+@(private)
 decode_answer :: proc(
 	d: ^Dec,
-	c: ^Checker,
 	q: Question,
 	key: string,
 	v: wire.Json,
 	out: ^Answer,
 	a: mem.Allocator,
 	tmp: mem.Allocator,
+	strict := false,
 ) -> (
 	ok: bool,
 	oom: bool,
@@ -691,7 +140,7 @@ decode_answer :: proc(
 	if !kok {
 		return bad(d)
 	}
-	k, kerr := dup(d, key, a)
+	k, kerr := agent.dup_string(key, a)
 	if !kerr {
 		return false, true
 	}
@@ -701,19 +150,25 @@ decode_answer :: proc(
 		return bad(d)
 	}
 	out.confidence, out.has_confidence = conf, has_conf
-	if kind == "refusal" {
+	if kind == "refusal" && !strict {
 		out.kind = .Refusal
 		d.refused = true
 		out.has_confidence = false
 		return true, false
 	}
+	if strict && q.kind != .Noul && !has_conf {
+		return bad(d)
+	}
 	// Optional probability map shared by choice and score answers.
-	read_probs :: proc(d: ^Dec, v: wire.Json, out: ^Answer, a: mem.Allocator, n: int, by_index: bool, choices: []Criterion) -> (bool, bool) {
+	read_probs :: proc(v: wire.Json, out: ^Answer, a: mem.Allocator, n: int, by_index: bool, choices: []Criterion, strict: bool) -> (bool, bool) {
 		pv, found := wire.json_get(v, "probabilities")
 		if !found || pv.kind == .Null {
-			return true, false
+			return !strict, false
 		}
 		if pv.kind != .Object || len(pv.items) == 0 {
+			return false, false
+		}
+		if strict && len(pv.items) != n {
 			return false, false
 		}
 		sum := 0.0
@@ -743,7 +198,7 @@ decode_answer :: proc(
 			if !member {
 				return false, false
 			}
-			kc, key_ok := dup(d, key, a)
+			kc, key_ok := agent.dup_string(key, a)
 			if !key_ok {
 				return false, true
 			}
@@ -777,13 +232,13 @@ decode_answer :: proc(
 		if !found {
 			return bad(d)
 		}
-		cc, cerr := dup(d, choice, a)
+		cc, cerr := agent.dup_string(choice, a)
 		if !cerr {
 			return false, true
 		}
 		out.choice = cc
 		out.kind = .Choice
-		pok, poom := read_probs(d, v, out, a, 0, false, q.choices)
+		pok, poom := read_probs(v, out, a, len(q.choices), false, q.choices, strict)
 		if !pok {
 			if poom {
 				return false, true
@@ -796,14 +251,18 @@ decode_answer :: proc(
 			return bad(d)
 		}
 		out.kind, out.value = .Score, f
-		pok, poom := read_probs(d, v, out, a, len(q.scores), true, nil)
+		pok, poom := read_probs(v, out, a, len(q.scores), true, nil, strict)
 		if !pok {
 			if poom {
 				return false, true
 			}
 			return bad(d)
 		}
-		if lv, lfound := wire.json_get(v, "legend"); lfound && lv.kind != .Null {
+		lv, lfound := wire.json_get(v, "legend")
+		if strict && (!lfound || lv.kind != .Object || len(lv.items) != len(q.scores)) {
+			return bad(d)
+		}
+		if lfound && lv.kind != .Null {
 			if lv.kind != .Object {
 				return bad(d)
 			}
@@ -817,22 +276,35 @@ decode_answer :: proc(
 				if !canonical_index(lv.keys[i], len(q.scores)) {
 					return bad(d)
 				}
-				kc, lok := dup(d, lv.keys[i], a)
+				dest := i
+				if strict {
+					// Strict scores have at most ten criteria, so each
+					// canonical index is a single digit.
+					dest = int(lv.keys[i][0] - '0')
+					expected, parse_error := wire.json_parse(q.scores[dest], tmp)
+					if parse_error == .Memory {
+						return false, true
+					}
+					if parse_error != .None || !same_json(expected, item) {
+						return bad(d)
+					}
+				}
+				kc, lok := agent.dup_string(lv.keys[i], a)
 				if !lok {
 					return false, true
 				}
-				legend[i].key = kc
+				legend[dest].key = kc
 				text := Out{}
 				out_init(&text, tmp, DECISION_RESPONSE_LIMIT)
 				out_json(&text, item)
 				if !out_ok(&text) {
 					return false, true
 				}
-				jc, jok := dup(d, string(out_bytes(&text)), a)
+				jc, jok := agent.dup_string(string(out_bytes(&text)), a)
 				if !jok {
 					return false, true
 				}
-				legend[i].json = jc
+				legend[dest].json = jc
 			}
 		}
 	case kind == "box" && q.kind == .Box:
@@ -901,31 +373,11 @@ decisions_finalize :: proc(r: ^Run) -> bool {
 	if len(answers.items) != len(d.req.questions) {
 		return fail_decoded(r, d, .Keys)
 	}
-	tokens_in, in_present, iok := wire.json_count(usage, "input_tokens")
-	tokens_out, out_present, ook := wire.json_count(usage, "output_tokens")
-	if !iok || !ook || !in_present || !out_present {
-		return fail_decoded(r, d, .Decode)
+	usage_value, usage_error := router_usage(usage)
+	if usage_error != .None {
+		return fail_decoded(r, d, usage_error)
 	}
-	d.dec.usage.input_tokens, d.dec.usage.output_tokens = tokens_in, tokens_out
-	if cv, found := wire.json_get(usage, "cost"); found && cv.kind != .Null {
-		f, fok := wire.json_float(cv)
-		if !fok {
-			return fail_decoded(r, d, .Decode)
-		}
-		if f < 0 {
-			return fail_decoded(r, d, .Metadata)
-		}
-		d.dec.usage.cost, d.dec.usage.has_cost = f, true
-	}
-	if bv, found := wire.json_get(usage, "is_byok"); found && bv.kind != .Null {
-		if bv.kind != .Bool {
-			return fail_decoded(r, d, .Decode)
-		}
-		d.dec.usage.is_byok = .False
-		if bv.boolean {
-			d.dec.usage.is_byok = .True
-		}
-	}
+	d.dec.usage = usage_value
 	id, has_id, idok := wire.json_string(root, "id")
 	prov, has_prov, pok := wire.json_string(root, "provider")
 	if !idok || !pok {
@@ -957,14 +409,13 @@ decisions_finalize :: proc(r: ^Run) -> bool {
 		return fail_memory(r)
 	}
 	d.dec.answers = list
-	c := Checker{tmp = tmp}
 	for qi, n in order {
 		q := d.req.questions[qi]
 		av, found := wire.json_get(answers, q.key)
 		if !found {
 			return fail_decoded(r, d, .Keys)
 		}
-		ok, oom := decode_answer(d, &c, q, q.key, av, &list[n], a, tmp)
+		ok, oom := decode_answer(d, q, q.key, av, &list[n], a, tmp)
 		if oom {
 			return fail_memory(r)
 		}
@@ -1037,26 +488,7 @@ free_decision :: proc(d: ^Decision, a: mem.Allocator) {
 	agent.free_string(d.id, a)
 	agent.free_string(d.model, a)
 	agent.free_string(d.provider, a)
-	for ans in d.answers {
-		agent.free_string(ans.key, a)
-		agent.free_string(ans.choice, a)
-		for p in ans.probabilities {
-			agent.free_string(p.key, a)
-		}
-		if ans.probabilities != nil {
-			delete(ans.probabilities, a)
-		}
-		for l in ans.legend {
-			agent.free_string(l.key, a)
-			agent.free_string(l.json, a)
-		}
-		if ans.legend != nil {
-			delete(ans.legend, a)
-		}
-	}
-	if d.answers != nil {
-		delete(d.answers, a)
-	}
+	free_answers(d.answers, a)
 	for c in d.annotations {
 		agent.free_string(c.url, a)
 		agent.free_string(c.title, a)
@@ -1068,7 +500,7 @@ free_decision :: proc(d: ^Decision, a: mem.Allocator) {
 	d^ = {}
 }
 
-@(private = "file")
+@(private)
 request_failure :: proc(v: Request_Violation) -> Decisions_Error {
 	return Decisions_Error{kind = .InvalidRequest, request = v}
 }
@@ -1096,7 +528,7 @@ decide :: proc(o: ^Options, req: Decisions_Request, cancel: agent.Cancel, a: mem
 		return {}, request_failure(c.viol)
 	}
 	body: Out
-	out_init(&body, tmp, min(u64(DECISION_REQUEST_LIMIT), limits.request_bytes))
+	post_body_init(&body, tmp, limits)
 	provider_ok := true
 	provider_oom := false
 	provider_bad := false
@@ -1116,13 +548,10 @@ decide :: proc(o: ^Options, req: Decisions_Request, cancel: agent.Cancel, a: mem
 		}
 		return {}, request_failure(.TooLarge)
 	}
-	target_len := len(o.grant.base) + len(DECISION_PATH)
-	target, terr := make([]u8, target_len, tmp)
-	if terr != nil {
+	target, target_ok := post_target(o.grant.base, DECISION_PATH, tmp)
+	if !target_ok {
 		return {}, Decisions_Error{kind = .OutOfMemory}
 	}
-	copy(target, o.grant.base)
-	copy(target[len(o.grant.base):], DECISION_PATH)
 
 	// Parameters are immutable and unaddressable, so the borrowed request is
 	// copied into a named local that outlives the synchronous run below.
@@ -1141,39 +570,73 @@ decide :: proc(o: ^Options, req: Decisions_Request, cancel: agent.Cancel, a: mem
 			provider = o.grant.provider,
 			destination = o.grant.class,
 			base = o.grant.base,
-			target = string(target),
+			target = target,
 			media_type = JSON_MEDIA_TYPE,
 			body = out_bytes(&body),
 		},
 	)
 	if r.s.phase != .Success {
 		free_decision(&state.dec, a)
-		e := Decisions_Error {
-			fault           = r.s.fault,
-			status          = r.s.status,
-			unknown_outcome = r.s.unknown,
-		}
-		switch {
-		case r.oom:
-			e.kind = .OutOfMemory
-		case r.s.fault == .Status:
-			e.kind = .Status
-		case r.s.fault == .Cancelled || r.s.fault == .Sink:
-			e.kind = .Cancelled
-		case state.violation != .None:
-			e.kind = .Protocol
-			e.answer = state.violation
-		case r.s.fault == .Protocol || r.s.fault == .Late || r.s.fault == .Duplicate || r.s.fault == .Missing:
-			e.kind = .Protocol
-			e.answer = .Decode
-		case:
-			e.kind = .Transport
-		}
-		return {}, e
+		return {}, post_fail(&r, state.violation)
 	}
 	d = state.dec
 	if state.refused {
 		return d, Decisions_Error{kind = .Refused, fault = .None}
 	}
 	return d, {}
+}
+
+@(private)
+router_usage :: proc(usage: wire.Json) -> (Decision_Usage, Answer_Violation) {
+	out: Decision_Usage
+	tokens_in, in_present, iok := wire.json_count(usage, "input_tokens")
+	tokens_out, out_present, ook := wire.json_count(usage, "output_tokens")
+	if !iok || !ook || !in_present || !out_present {
+		return {}, .Decode
+	}
+	out.input_tokens, out.output_tokens = tokens_in, tokens_out
+	if cv, found := wire.json_get(usage, "cost"); found && cv.kind != .Null {
+		f, fok := wire.json_float(cv)
+		if !fok {
+			return {}, .Decode
+		}
+		if f < 0 {
+			return {}, .Metadata
+		}
+		out.cost, out.has_cost = f, true
+	}
+	if bv, found := wire.json_get(usage, "is_byok"); found && bv.kind != .Null {
+		if bv.kind != .Bool {
+			return {}, .Decode
+		}
+		out.is_byok = .False
+		if bv.boolean {
+			out.is_byok = .True
+		}
+	}
+	return out, .None
+}
+
+@(private)
+free_answers :: proc(answers: []Answer, a: mem.Allocator) {
+	for ans in answers {
+		agent.free_string(ans.key, a)
+		agent.free_string(ans.choice, a)
+		for p in ans.probabilities {
+			agent.free_string(p.key, a)
+		}
+		if ans.probabilities != nil {
+			delete(ans.probabilities, a)
+		}
+		for l in ans.legend {
+			agent.free_string(l.key, a)
+			agent.free_string(l.json, a)
+		}
+		if ans.legend != nil {
+			delete(ans.legend, a)
+		}
+	}
+	if answers != nil {
+		delete(answers, a)
+	}
 }

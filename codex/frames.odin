@@ -42,6 +42,7 @@ Mark :: struct {
 	op:         Op,
 	latch_sent: bool, // the first positive write into this frame sets `sent`
 	latched:    bool,
+	steer:      bool,
 }
 
 // --- driver step wrappers --------------------------------------------------------------
@@ -54,6 +55,7 @@ step :: proc(h: ^Handle, op: Op, in_: Input = {}) -> Effects {
 	if !enabled {
 		h.rejects += 1
 	}
+	if h.steer.binding != 0 && !core_may_emit(&h.core) {steer_revoke(h)}
 	sync_fds(h)
 	if h.core.phase == .Stopped && len(h.early) > 0 {
 		release_early(h) // a failed start or any stop discards retained notices
@@ -116,7 +118,7 @@ enqueue_frame :: proc(h: ^Handle, frame_start: int, op: Op, latch: bool) -> bool
 }
 
 enqueue_interrupt :: proc(h: ^Handle) {
-	if !h.core.stdin_open {
+	if !h.core.stdin_open || h.steer.uncertain && !process.stdin_open(&h.child) {
 		return
 	}
 	start := h.outbox.n
@@ -607,6 +609,7 @@ map_note :: proc(h: ^Handle, method: string, params: wire.Json) -> (m: Mapped, o
 			return {}, false
 		}
 		if is_tool_item(ty) {
+			h.receipt_tool_activity = true
 			if h.access == .Locked {
 				m.note = .Tool
 				return m, true
@@ -675,6 +678,7 @@ map_note :: proc(h: ^Handle, method: string, params: wire.Json) -> (m: Mapped, o
 		}
 	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/mcpToolCall/progress",
 	     "item/commandExecution/terminalInteraction":
+		h.receipt_tool_activity = true
 		if h.access == .Locked {
 			m.note = .Tool
 		}
@@ -834,6 +838,7 @@ deliver :: proc(h: ^Handle, m: Mapped) {
 // --- frame processing --------------------------------------------------------------------------
 
 handle_reply :: proc(h: ^Handle, e: Env) {
+	if steer_reply(h, e) {return}
 	identity: string
 	valid := false
 	pending := h.core.pending
@@ -864,6 +869,7 @@ handle_reply :: proc(h: ^Handle, e: Env) {
 		if .Drain in eff {
 			drain_early(h)
 		}
+		steer_publish(h)
 	}
 	if before == .Starting && after == .Stopped {
 		release_early(h)
@@ -1145,7 +1151,19 @@ write_once :: proc(h: ^Handle) {
 	if !process.stdin_open(&h.child) || h.out_off >= h.outbox.n {
 		return
 	}
-	chunk := h.outbox.data[h.out_off:][:min(h.outbox.n - h.out_off, WRITE_CHUNK)]
+	end := h.outbox.n
+	if len(h.marks) > 0 && h.marks[0].steer {
+		if cancel_requested(h.cancel) {
+			request_cancel(h)
+			return
+		}
+		if process.now_ms() >= h.steer.deadline_ms {
+			steer_poll(h, process.now_ms(), h.steer.deadline_ms)
+			return
+		}
+		end = h.marks[0].end
+	}
+	chunk := h.outbox.data[h.out_off:][:min(end - h.out_off, WRITE_CHUNK)]
 	n, status, e := process.write_some(&h.child, chunk)
 	switch status {
 	case .Progress:
@@ -1164,6 +1182,9 @@ write_once :: proc(h: ^Handle) {
 		}
 		if !process.stdin_open(&h.child) || len(h.marks) == 0 {
 			break
+		}
+		if mk.steer {
+			h.steer.write = .Sent if h.out_off >= mk.end else .Partial
 		}
 		if h.out_off < mk.end {
 			break
