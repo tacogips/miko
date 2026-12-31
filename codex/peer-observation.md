@@ -53,6 +53,50 @@ Preserve the [reviewed invariants](design.md), ABI, defaults, existing
 APIs, policy, validation, denial responses, prompt and event ordering,
 process ownership and cleanup. Observation grants no acceptance path.
 
+## Interruption receipt
+
+```odin
+Interruption_Receipt :: enum u8 {Unavailable, Interrupted_No_Tools}
+observe_interruption :: proc(handle: rawptr) -> Interruption_Receipt
+```
+
+Use the exact live handle returned by a successful Codex driver open. The
+serialized owner reads it after the sole prompt returns, before close begins,
+with scratch still alive. Nil, pre-prompt and synchronous prompt callback
+reads return `Unavailable`. The borrow restrictions above apply. The copied
+enum may be read after close. Repeated reads have no allocation, I/O,
+callbacks or effect on the driver.
+
+`Interrupted_No_Tools` requires an accepted turn/start reply and a matching
+`turn/completed` with status `interrupted`. Both bound IDs must match and the
+core must have sealed and decided known cancellation. An interrupt reply
+alone supplies no terminal evidence. The first accepted terminal controls
+the decision, and a completed or failed terminal under host cancellation
+cannot issue this receipt.
+
+The driver refuses the receipt for a denial, tool observation, refused sink,
+known transport or ownership fault, or uncertain or pending steer. Matching
+tool starts, completions and recognized output, progress and terminal
+interaction notices count until the terminal seals the turn. The decoder
+records them even if settlement suppresses delivery and the ordinary tool
+ledger stays empty. Retained notices go through the same check once the turn
+is bound. Evidence is limited to what the trusted peer reports on the
+protocol.
+
+The receipt certifies the prompt's protocol evidence only. Cleanup is a
+separate obligation. The owner must close exactly once and require a
+successful close, and any higher-level worker must be joined and retired
+before the caller uses the evidence for settlement. A spontaneous
+interruption can issue a receipt. The caller must establish its own
+cancellation cause and authority for any successor. Ordinary prompt results,
+events, retry advice and permissions keep their existing meaning.
+
+The offline fixture and public standalone consumer exercise both receipt
+classes. The native tests also check ignored settlement traffic, retained
+frames, steer resolution, read and reply failures, and clean versus failed
+close. The reap-overrun close test injects the recorded overrun fact to
+exercise the close decision independently of kernel scheduling.
+
 ## Offline acceptance
 
 1. In Codex tests check nil, fresh state, repeated and silent denials,

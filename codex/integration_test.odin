@@ -1215,5 +1215,235 @@ test_steer_cancel_and_late_result_classify_write_boundary :: proc(t: ^testing.T)
 		testing.expect_value(t, probe.outcome, Steer_Result.Failed if write == .Queued else Steer_Result.Unknown)
 		feed_line(r.h, `{"id":5,"result":{"turnId":"turn-1"}}`)
 		testing.expect(t, probe.resolved == 1)
+		feed_line(r.h, `{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"turn-1","status":"interrupted"}}}`)
+		step(r.h, .Decide)
+		testing.expect(t, r.h.core.terminal == .Interrupted && !r.h.core.unknown)
+		want := Interruption_Receipt.Interrupted_No_Tools if write == .Queued else .Unavailable
+		testing.expect_value(t, observe_interruption(r.h), want)
 	}
+}
+
+@(private = "file")
+Receipt_Probe :: struct {
+	handle: rawptr, // lifetime: the direct session owner keeps scratch alive through close
+	cancel, refuse, spontaneous, premature: bool,
+	events: [dynamic]agent.Event,
+	steer: Steer_Probe,
+}
+
+@(private = "file")
+receipt_callback_check :: proc(p: ^Receipt_Probe) {
+	if observe_interruption(p.handle) != .Unavailable {
+		p.premature = true
+	}
+}
+
+@(private = "file")
+receipt_cancel :: proc(ctx: rawptr) -> bool {
+	p := (^Receipt_Probe)(ctx)
+	receipt_callback_check(p)
+	return p.cancel
+}
+
+@(private = "file")
+receipt_emit :: proc(ctx: rawptr, ev: agent.Event) -> bool {
+	p := (^Receipt_Probe)(ctx)
+	receipt_callback_check(p)
+	owned := ev
+	owned.text, _ = strings.clone(ev.text, context.temp_allocator)
+	_, err := append(&p.events, owned)
+	assert(err == nil)
+	if ev.kind == .TextDelta && !p.spontaneous {
+		p.cancel = !p.refuse
+		return !p.refuse
+	}
+	return true
+}
+
+@(private = "file")
+receipt_steer_observe :: proc(ctx: rawptr, binding: Steer_Binding) {
+	p := (^Receipt_Probe)(ctx)
+	receipt_callback_check(p)
+	probe_steer_observe(&p.steer, binding)
+}
+
+@(private = "file")
+receipt_steer_poll :: proc(ctx: rawptr, binding: Steer_Binding) -> (Steer_Command, bool) {
+	p := (^Receipt_Probe)(ctx)
+	receipt_callback_check(p)
+	return probe_steer_poll(&p.steer, binding)
+}
+
+@(private = "file")
+receipt_steer_result :: proc(ctx: rawptr, binding: Steer_Binding, ordinal: u32, result: Steer_Result) {
+	p := (^Receipt_Probe)(ctx)
+	receipt_callback_check(p)
+	probe_steer_result(&p.steer, binding, ordinal, result)
+}
+
+@(private = "file")
+Receipt_Case :: struct {
+	name: string,
+	terminal: Terminal,
+	events: int,
+	unknown, available: bool,
+	kind: agent.Error_Kind,
+	steer: Steer_Result,
+}
+
+@(private = "file")
+live_receipt_case :: proc(t: ^testing.T, tc: Receipt_Case, close_fault: agent.Error_Kind = .None) {
+	s, ok := setup_scenario(t, tc.name)
+	if !ok {return}
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	a := mem.dynamic_arena_allocator(&arena)
+	cfg := config_for(s)
+	read_only := strings.has_prefix(tc.name, "receipt_ro_")
+	if read_only {cfg.access = .ReadOnly}
+	rec: Pid_Rec
+	opts := Options{trusted_profile = !read_only, spawn_hook = record_pid, hook_ctx = &rec,
+		settle_ms = 750, grace_ms = 50, reap_ms = 2000, turn_ms = 5000}
+	p := Receipt_Probe{
+		cancel = tc.name == "receipt_early_cancel",
+		refuse = tc.name == "receipt_refused",
+		spontaneous = tc.name == "receipt_spontaneous",
+	}
+	p.events.allocator = context.temp_allocator
+	if tc.steer != .None {
+		opts.steer = {&p, receipt_steer_observe, receipt_steer_poll, receipt_steer_result}
+	}
+	d := driver(&opts)
+	hp, opened := d.open(d.ctx, cfg, {}, a)
+	testing.expect_value(t, opened.kind, agent.Error_Kind.None)
+	if !testing.expect(t, hp != nil) {return}
+	p.handle = hp
+	testing.expect_value(t, observe_interruption(hp), Interruption_Receipt.Unavailable)
+	result, err := d.prompt(hp, HELLO, 1, {ctx = &p, emit = receipt_emit}, {ctx = &p, requested = receipt_cancel}, a)
+	h := (^Handle)(hp)
+	want := Interruption_Receipt.Interrupted_No_Tools if tc.available else .Unavailable
+	before := h.core
+	steer_before := h.steer
+	receipt := observe_interruption(hp)
+	testing.expectf(t, receipt == want, "%s: receipt %v, expected %v", tc.name, receipt, want)
+	testing.expect_value(t, observe_interruption(hp), want)
+	testing.expect(t, h.core == before && h.steer == steer_before && !h.busy && !h.closed && !h.reaped)
+	testing.expect(t, !p.premature && d.wait == nil && !err.retryable)
+	testing.expect_value(t, err.kind, tc.kind)
+	testing.expect_value(t, err.unknown_outcome, tc.unknown)
+	testing.expect_value(t, result, agent.Turn_Result{})
+	testing.expect_value(t, h.core.terminal, tc.terminal)
+	testing.expect_value(t, len(p.events), tc.events)
+	if len(p.events) > 0 {
+		testing.expect_value(t, p.events[len(p.events) - 1], agent.Event{kind = .TextDelta, text = "Hel"})
+	}
+	if tc.name == "receipt_ro_active_tool" {
+		testing.expect_value(t, h.tools.counts.started, u32(1))
+		if len(p.events) > 0 {
+			testing.expect_value(t, p.events[0], agent.Event{kind = .Warning, text = "tool started: execute"})
+		}
+	} else {
+		// In particular, activity during settlement must never add ledger entries.
+		testing.expect_value(t, h.tools.counts, agent.Tool_Counts{})
+	}
+	if tc.steer != .None {
+		testing.expect(t, p.steer.observed != 0 && p.steer.binding == 0 && p.steer.revoked == 1)
+		testing.expect(t, p.steer.calls == 1 && p.steer.resolved == 1)
+		testing.expect_value(t, p.steer.outcome, tc.steer)
+	}
+	switch tc.name {
+	case "receipt_ack_first", "receipt_ack_only", "receipt_error_ack_only":
+		testing.expect(t, h.core.interrupt_acked && h.core.interrupts == 1)
+	case "receipt_terminal_first":
+		testing.expect(t, !h.core.interrupt_acked && h.core.interrupts == 1)
+	case "receipt_early_cancel":
+		testing.expect(t, !h.core.sent && h.core.interrupts == 0)
+	case "receipt_rejected":
+		testing.expect(t, h.core.rejected && !h.core.acked)
+	}
+	if close_fault == .Transport {
+		// Deliberately consume the real fixture's status before the normal owner
+		// closes. A valid prompt receipt cannot certify this cleanup.
+		pid := posix.pid_t(rec.pid)
+		testing.expect(t, posix.kill(pid, .SIGKILL) == {})
+		status: c.int
+		testing.expect_value(t, posix.waitpid(pid, &status, {}), pid)
+	} else if close_fault == .CloseTimeout {
+		// Inject the recorded overrun fact. A real scheduling race cannot be
+		// relied on to force waitpid past its budget on every run.
+		h.overrun = true
+	}
+	cerr := d.close(hp, a)
+	p.handle = nil
+	testing.expect_value(t, cerr.kind, close_fault)
+	// Inspect cleanup bookkeeping in the still-owned arena. The API borrow
+	// ended at close and only the copied enum is used after that point.
+	testing.expect(t, rec.spawns == 1 && h.core.closes == 1 && h.closed && h.reaped)
+	testing.expect(t, !process.stdin_open(&h.child) && !process.stdout_open(&h.child))
+	testing.expect(t, h.rejects == 0 && core_safe(&h.core))
+	testing.expect(t, !process.probe_pid_alive(rec.pid) && !process.probe_group_alive(rec.pid))
+	if close_fault == .Transport {
+		testing.expect(t, cerr.code == process.ECHILD && h.reap_fault && !h.reap_ok)
+		testing.expect(t, h.core.releases == 1 && h.core.reaps == 0)
+	} else {
+		testing.expect(t, h.reap_ok && h.core.reaps == 1 && h.core.releases == 0)
+	}
+	if tc.name == "receipt_kill" {
+		testing.expect_value(t, h.exit_code, i64(-9))
+	}
+	testing.expect_value(t, receipt, want)
+}
+
+@(test)
+test_live_interruption_receipt :: proc(t: ^testing.T) {
+	testing.expect_value(t, observe_interruption(nil), Interruption_Receipt.Unavailable)
+	cases := [?]Receipt_Case{
+		{"receipt_ack_first", .Interrupted, 1, false, true, .Cancelled, .None},
+		{"receipt_terminal_first", .Interrupted, 1, false, true, .Cancelled, .None},
+		{"receipt_spontaneous", .Interrupted, 1, false, true, .Cancelled, .None},
+		{"receipt_ro_foreign", .Interrupted, 1, false, true, .Cancelled, .None},
+		{"receipt_ack_only", .None, 1, true, false, .Cancelled, .None},
+		{"receipt_error_ack_only", .None, 1, true, false, .Cancelled, .None},
+		{"receipt_kill", .None, 1, true, false, .Cancelled, .None},
+		{"receipt_eof", .None, 1, true, false, .Cancelled, .None},
+		{"receipt_wrong_thread", .None, 1, true, false, .Cancelled, .None},
+		{"receipt_wrong_turn", .None, 1, true, false, .Cancelled, .None},
+		{"receipt_unscoped", .None, 1, true, false, .Cancelled, .None},
+		{"receipt_conflict", .None, 1, true, false, .Cancelled, .None},
+		{"receipt_bad_terminal", .Bad, 1, true, false, .Cancelled, .None},
+		{"receipt_completed", .Completed, 1, false, false, .Cancelled, .None},
+		{"receipt_failed", .Failed, 1, false, false, .Cancelled, .None},
+		{"receipt_early_cancel", .None, 0, false, false, .Cancelled, .None},
+		{"receipt_rejected", .None, 0, false, false, .Codex, .None},
+		{"receipt_refused", .Interrupted, 1, false, false, .Cancelled, .None},
+		{"receipt_locked_tool", .None, 1, true, false, .Cancelled, .None},
+		{"receipt_ro_active_tool", .Interrupted, 2, true, false, .Cancelled, .None},
+		{"receipt_ro_active_output", .Interrupted, 1, false, false, .Cancelled, .None},
+		{"receipt_ro_retained", .Interrupted, 1, false, false, .Cancelled, .None},
+		{"receipt_ro_late_tool", .Interrupted, 1, false, false, .Cancelled, .None},
+		{"receipt_ro_late_end", .Interrupted, 1, false, false, .Cancelled, .None},
+		{"receipt_ro_command_output", .Interrupted, 1, false, false, .Cancelled, .None},
+		{"receipt_ro_file_output", .Interrupted, 1, false, false, .Cancelled, .None},
+		{"receipt_ro_mcp_progress", .Interrupted, 1, false, false, .Cancelled, .None},
+		{"receipt_ro_terminal_interaction", .Interrupted, 1, false, false, .Cancelled, .None},
+		{"receipt_ro_denied", .Interrupted, 1, false, false, .Cancelled, .None},
+		{"receipt_steer_delivered", .Interrupted, 1, false, true, .Cancelled, .Delivered},
+		{"receipt_steer_rejected", .Interrupted, 1, false, true, .Cancelled, .Failed},
+		{"receipt_steer_pending", .Interrupted, 1, true, false, .Transport, .Unknown},
+		{"receipt_steer_cross", .None, 0, true, false, .Transport, .Unknown},
+		{"receipt_steer_wrong_turn", .None, 0, true, false, .Transport, .Unknown},
+		{"receipt_steer_malformed", .None, 0, true, false, .Transport, .Unknown},
+		{"receipt_steer_timeout", .None, 0, true, false, .Transport, .Unknown},
+	}
+	for tc in cases {
+		live_receipt_case(t, tc)
+	}
+}
+
+@(test)
+test_interruption_receipt_requires_checked_close :: proc(t: ^testing.T) {
+	tc := Receipt_Case{"receipt_ack_first", .Interrupted, 1, false, true, .Cancelled, .None}
+	live_receipt_case(t, tc, .Transport)
+	live_receipt_case(t, tc, .CloseTimeout)
 }

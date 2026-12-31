@@ -301,6 +301,11 @@ main :: proc() {
 	check_argv(name)
 	check_env(cwd)
 
+	if strings.has_prefix(name, "receipt_") {
+		receipt_session(cwd, name)
+		exit(0)
+	}
+
 	switch name {
 	case "peer_startup", "peer_clean", "peer_failed", "peer_cancel":
 		peer_session(cwd, name)

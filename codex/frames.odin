@@ -609,6 +609,7 @@ map_note :: proc(h: ^Handle, method: string, params: wire.Json) -> (m: Mapped, o
 			return {}, false
 		}
 		if is_tool_item(ty) {
+			h.receipt_tool_activity = true
 			if h.access == .Locked {
 				m.note = .Tool
 				return m, true
@@ -677,6 +678,7 @@ map_note :: proc(h: ^Handle, method: string, params: wire.Json) -> (m: Mapped, o
 		}
 	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/mcpToolCall/progress",
 	     "item/commandExecution/terminalInteraction":
+		h.receipt_tool_activity = true
 		if h.access == .Locked {
 			m.note = .Tool
 		}

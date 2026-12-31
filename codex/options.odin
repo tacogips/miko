@@ -63,6 +63,7 @@ Handle :: struct {
 	effort:                                  agent.Effort,
 	access:                                  agent.Access_Level, // fixed at open
 	tools:                                   agent.Tool_Ledger, // empty at .Locked
+	receipt_tool_activity:                   bool, // matched tool evidence before the emission gate
 	child:                                   process.Child, // the single owner of pid and pipe ends
 	lost:                                    bool, // leader ownership confirmed lost
 	reap_fault:                              bool, // shutdown could not consume the status

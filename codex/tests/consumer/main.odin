@@ -1,7 +1,7 @@
 package main
 
 // Separate consumer of the public codex surface against the local fixture. The
-// session is reached only through driver, open, prompt, observe_peer and close.
+// session is reached only through driver, open, prompt, the observations and close.
 // Arguments are the fixture executable and an empty clean absolute directory.
 
 import "core:c"
@@ -215,6 +215,7 @@ main :: proc() {
 	assert(len(os.args) == 3)
 	fixture, root := os.args[1], os.args[2]
 	steer_consumer(fixture, root)
+	interruption_consumer(fixture, root)
 
 	nil_value, nil_available := codex.observe_peer(nil)
 	assert(!nil_available)
