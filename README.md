@@ -55,6 +55,64 @@ working directory. The process tests use the Claude Code driver with synthetic
 stream frames and a deadline. They never launch an installed provider.
 A live provider session has not yet been validated.
 
+## Local AI program connections
+
+Hosts can import `connect` to find an installed program and prepare its isolated
+home. Discovery returns the resolved executable path and a file identity the host
+can check after an update. It resolves mise shims directly from installed files.
+After preparation, `fill_session` and `fill_options` supply the paths and
+environment to the selected driver. ACP requires a kept conversation to use the
+prepared login. Use Create for the first conversation.
+
+The host makes each call after the person requests it. Login is synchronous and
+cancellable, and the vendor command can open the browser. A typed notice can
+supply a sign-in link or, for Codex device login, a code. Login becomes connected
+only after the vendor's status command confirms it. Hosts decide which programs
+to offer, including Antigravity for local Gemini use.
+
+| Catalog vendor | Find | Prepare | Status | Login | Logout |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | `claude` | Yes | `auth status --json` | `auth login` | `auth logout` |
+| Codex | `codex` | Yes | `login status` | `login`, `login --device-auth` | `logout` |
+| Cursor CLI | `cursor-agent` | Yes | Unsupported | Unsupported | Unsupported |
+| Cursor ACP | `agent` | Yes | Unsupported | Unsupported | Unsupported |
+| Kiro ACP | `kiro-cli` | Yes | Unsupported | Unsupported | Unsupported |
+| OpenCode ACP | `opencode` | Yes | Unsupported | Unsupported | Unsupported |
+| Muse ACP | `muse` | Yes | Unsupported | Unsupported | Unsupported |
+| Pi RPC | `pi` | Work and scratch | Unsupported | Unsupported | Unsupported |
+| Antigravity | `agy` | Yes | `login --status` | `login` | Unsupported |
+| Cursor API | No local program | — | — | — | — |
+| OpenAI API | No local program | — | — | — | — |
+| Anthropic API | No local program | — | — | — | — |
+| Gemini API | No local program | — | — | — | — |
+| OpenRouter API | No local program | — | — | — | — |
+
+Unsupported actions have no documented command in this migration. The process
+backend runs on macOS. Linux has default search paths ready for a future process
+backend. A program script needs an interpreter on the system paths.
+
+Miko supplies the isolated home and leaves credential storage to the program.
+The expected storage and logout behavior below are based on command help and
+static evidence. Live login, keychain prompts, and isolation from the person's
+existing login are still to be checked with consent.
+
+| Program | Expected isolated storage | Logout |
+| --- | --- | --- |
+| Codex | `CODEX_HOME/auth.json` by default | Removes the login for that `CODEX_HOME`. |
+| Claude Code | Tries the macOS keychain, with a file fallback expected at `HOME/.claude/.credentials.json`. An isolated HOME had no default keychain in the earlier macOS search-list check. | Removes the login Claude finds for that home. |
+| Antigravity | Tries the keyring, with a file fallback under the isolated HOME. The fallback path and keychain behavior are unverified. | Unsupported. |
+
+The prepared folders are private to the OS user. Deleting a prepared home removes
+a login stored there as a file. The server may still retain that session. Codex
+requires the prepared login directories under the working directory, where Codex
+tools can read them if the host grants tool access. Miko leaves prepared folders
+on disk when a connection is destroyed.
+
+Run `mise run --jobs 2 test:connect` for the scripted programs, state-machine
+replay and driver admission checks. The
+[connection migration](docs/migration/miko-connect.md) records the design and
+remaining live checks.
+
 ## Access levels
 
 `Session_Config.access` states what the agent may do. Miko never picks a level.

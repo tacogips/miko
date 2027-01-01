@@ -47,11 +47,14 @@ close_stdout :: proc(ch: ^Child) {
 
 // --- launch ----------------------------------------------------------------
 
+Stderr_Mode :: enum u8 {Discard, Merge}
+
 Launch_Spec :: struct {
 	exe:   cstring,
 	argv:  [^]cstring, // NULL terminated
 	envp:  [^]cstring, // NULL terminated
 	cwd:   cstring,
+	stderr: Stderr_Mode,
 }
 
 Launch_Stage :: enum u8 {
@@ -100,7 +103,7 @@ launch :: proc(ch: ^Child, spec: Launch_Spec, cancelled: Cancel_Check = nil, ctx
 		close_raw(&out_wr)
 		return Launch_Result{.Cancelled, 0}
 	}
-	pid, serr := spawn_child(spec.exe, spec.argv, spec.envp, spec.cwd, in_rd, out_wr)
+	pid, serr := spawn_child(spec.exe, spec.argv, spec.envp, spec.cwd, in_rd, out_wr, spec.stderr)
 	close_raw(&in_rd) // the child's ends never stay open in the parent
 	close_raw(&out_wr)
 	if serr != 0 {

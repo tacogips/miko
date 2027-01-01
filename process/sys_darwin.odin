@@ -90,15 +90,6 @@ S_IFDIR :: 0o040000
 @(private)
 S_IFREG :: 0o100000
 
-// Darwin struct stat is 144 bytes with st_mode (u16) at offset 4; only the
-// mode is read. The tail is opaque padding of the exact remaining size.
-@(private)
-Stat_Buf :: struct #align(8) {
-	dev:  i32,
-	mode: u16,
-	rest: [138]u8,
-}
-
 @(private)
 Pollfd :: struct {
 	fd:      c.int,
@@ -144,8 +135,6 @@ foreign libc {
 	c_clock_nsec :: proc(clock_id: c.int) -> u64 ---
 	@(private, link_name = "access")
 	c_access :: proc(path: cstring, mode: c.int) -> c.int ---
-	@(private, link_name = "stat")
-	c_stat :: proc(path: cstring, buf: ^Stat_Buf) -> c.int ---
 	@(private, link_name = "mkdir")
 	c_mkdir :: proc(path: cstring, mode: u16) -> c.int ---
 
@@ -252,6 +241,7 @@ spawn_child :: proc(
 	argv, envp: [^]cstring,
 	cwd: cstring,
 	in_rd, out_wr: c.int,
+	stderr: Stderr_Mode,
 ) -> (
 	pid: c.int,
 	err: c.int,
@@ -276,8 +266,9 @@ spawn_child :: proc(
 	if e := c_fa_dup2(&fa, out_wr, 1); e != 0 {
 		return 0, e
 	}
-	if e := c_fa_open(&fa, 2, "/dev/null", O_WRONLY, 0); e != 0 {
-		return 0, e
+	stderr_err := c_fa_dup2(&fa, out_wr, 2) if stderr == .Merge else c_fa_open(&fa, 2, "/dev/null", O_WRONLY, 0)
+	if stderr_err != 0 {
+		return 0, stderr_err
 	}
 	flags := POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
 	if e := c_attr_flags(&attr, c.short(flags)); e != 0 {
@@ -299,16 +290,6 @@ spawn_child :: proc(
 		return 0, e
 	}
 	return child, 0
-}
-
-// file_type returns the S_IFMT bits of path, following symlinks.
-@(private)
-file_type :: proc(path: cstring) -> (kind: u16, ok: bool) {
-	st: Stat_Buf
-	if c_stat(path, &st) != 0 {
-		return 0, false
-	}
-	return st.mode & S_IFMT, true
 }
 
 // reap_child waits for the direct child exactly once, retrying EINTR.

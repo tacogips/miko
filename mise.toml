@@ -47,7 +47,7 @@ shell = "bin/raven builds run -- sh -e -c"
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:formal", "verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input", "test:conversations"]
+depends = ["verify:formal", "verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input", "test:conversations", "test:connect"]
 
 [tasks."test:consumer"]
 depends = ["build:raven"]
@@ -187,14 +187,15 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 for pkg in agent process wire; do
-  python "$deps" "$pkg" --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid cursor --forbid httpturn
+  python "$deps" "$pkg" --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid cursor --forbid httpturn --forbid connect
 done
-python "$deps" claude --require agent --require process --require wire --forbid codex --forbid acp --forbid pi_rpc --forbid cursor --forbid httpturn
-python "$deps" codex --require agent --require process --require wire --forbid claude --forbid acp --forbid pi_rpc --forbid cursor --forbid httpturn
-python "$deps" acp --require agent --require process --require wire --forbid claude --forbid codex --forbid pi_rpc --forbid cursor --forbid httpturn
-python "$deps" pi_rpc --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid cursor --forbid httpturn
-python "$deps" cursor --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid httpturn
-python "$deps" httpturn --require agent --require wire --forbid process --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid cursor
+python "$deps" claude --require agent --require process --require wire --forbid codex --forbid acp --forbid pi_rpc --forbid cursor --forbid httpturn --forbid connect
+python "$deps" codex --require agent --require process --require wire --forbid claude --forbid acp --forbid pi_rpc --forbid cursor --forbid httpturn --forbid connect
+python "$deps" acp --require agent --require process --require wire --forbid claude --forbid codex --forbid pi_rpc --forbid cursor --forbid httpturn --forbid connect
+python "$deps" pi_rpc --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid cursor --forbid httpturn --forbid connect
+python "$deps" cursor --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid httpturn --forbid connect
+python "$deps" httpturn --require agent --require wire --forbid process --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid cursor --forbid connect
+python "$deps" connect --require agent --require process --require wire --forbid claude --forbid codex --forbid acp --forbid pi_rpc --forbid cursor --forbid httpturn
 '''
 
 [tasks."test:neutral"]
@@ -412,3 +413,9 @@ description = "Injected faults that the conversation acceptance check must rejec
 depends = ["build:raven"]
 shell = "bin/raven builds run -- sh -e -c"
 run = 'python3 -B tests/conversations/verify.py "$RAVEN_RUN_DIR" --controls'
+
+[tasks."test:connect"]
+description = "Find, prepare, status, login and logout of local programs, with scripted programs only"
+depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = 'python3 -B tests/connect/verify.py "$RAVEN_RUN_DIR"'

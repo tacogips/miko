@@ -1,0 +1,24 @@
+{
+  "vars": [
+    "op",
+    "s"
+  ],
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "op": "init",
+      "s": {
+        "command": "None",
+        "confirmed": false,
+        "mark": false,
+        "open_runs": {
+          "#bigint": "0"
+        },
+        "phase": "Absent",
+        "verify": false
+      }
+    }
+  ]
+}

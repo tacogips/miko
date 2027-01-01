@@ -398,3 +398,28 @@ test_repeated_launch_and_shutdown_keeps_descriptor_count_stable :: proc(t: ^test
 	}
 	testing.expect_value(t, probe_open_descriptors(), before)
 }
+
+@(test)
+test_stderr_modes :: proc(t: ^testing.T) {
+	argv := [?]cstring{"/bin/sh", "-c", "printf O; printf E >&2", nil}
+	envp := [?]cstring{nil}
+	for mode in Stderr_Mode {
+		ch: Child
+		result := launch(&ch, {exe = "/bin/sh", argv = raw_data(argv[:]), envp = raw_data(envp[:]), cwd = "/tmp", stderr = mode})
+		testing.expect(t, result.stage == .None)
+		if result.stage != .None do continue
+		close_stdin(&ch)
+		start := now_ms()
+		bytes: [8]u8
+		used := 0
+		for used < len(bytes) && now_ms() - start < 2000 {
+			n, state, _ := read_some(&ch, bytes[used:])
+			used += n
+			if state == .Eof || state == .Failed do break
+			if n == 0 do _ = wait_ready(&ch, false, true, 20)
+		}
+		stopped := shutdown(&ch, .Running, {grace_ms = 100, reap_ms = 2000}, {})
+		testing.expect(t, stopped.reaped && stopped.clean)
+		testing.expect_value(t, string(bytes[:used]), "OE" if mode == .Merge else "O")
+	}
+}

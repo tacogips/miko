@@ -32,6 +32,15 @@ consumer and checks the public driver callbacks. Both isolated builds
 passed after the split. They exercise no credentials or network access.
 Use the full fixture and replay suites to check process behavior.
 
+The connect package depends on agent, process and wire. Only hosts import it.
+It owns executable discovery, isolated layout and the lifecycle of each auth
+child through process. The caller owns consent and selects the driver.
+Configuration filled from a Connection borrows its paths and environment until
+the connection changes or is destroyed. Driver options are filled structurally
+without importing the driver packages. The standalone replay drives the same
+pure transitions as the public calls. The external fixture consumer exercises
+Codex, Claude, ACP, Cursor and Pi options. Run `mise run test:connect`.
+
 The pi_rpc driver depends only on agent, process and wire. Neutral packages and
 the other drivers must not import it, and it imports none of them
 (`verify:packages` enforces both directions). It is not part of

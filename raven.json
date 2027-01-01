@@ -7,18 +7,20 @@
     "codex/driver_kept.qnt": {"init": "init_kept", "step": "step_kept", "verify": ["safe"]},
     "codex/driver_bounded.qnt": {"init": "init", "step": "step_bounded", "verify": ["safe"]},
     "codex/steer.qnt": {"verify": ["safe"]},
+    "connect/connection.qnt": {"verify": ["safe", "progress"]},
     "cursor/driver.qnt": {"verify": ["safe"]},
     "httpturn/settlement.qnt": {"verify": ["safe"]},
     "pi_rpc/recovery.qnt": {"verify": ["safe"]},
     "process/stop.qnt": {"verify": ["safe", "progress"]}
   },
-  "traces": {"tests/httpturn/stop_after_evidence.itf.json": "httpturn/replay"},
+  "traces": {"tests/connect/init.itf.json": "connect/replay", "tests/httpturn/stop_after_evidence.itf.json": "httpturn/replay"},
   "skip": {"agent/tests/cancelled_event.itf.json": "A trace the replay must refuse. agent/tests/replay_controls.py runs it in verify:turn."},
   "replays": {
     "acp/replay": {"inputs": []},
     "claude/replay": {"inputs": []},
     "codex/replay": {"models": ["codex/driver.qnt"], "inputs": []},
     "codex/replay/steer": {"models": ["codex/steer.qnt"], "inputs": []},
+    "connect/replay": {"inputs": []},
     "cursor/replay": {"inputs": []},
     "pi_rpc/replay": {"inputs": []},
     "process/replay": {"inputs": []}
