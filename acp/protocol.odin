@@ -182,7 +182,7 @@ peer_reply :: proc(call: Envelope, a: mem.Allocator) -> (string, bool) {
 // The reply to a permission request of a full access prompt. It grants one use
 // (or, lacking that option, the lasting one) only for the bound session and
 // never for a stale call. Every other case is the cancelled reply.
-permission_reply :: proc(call: Envelope, session: string, stale: bool, a: mem.Allocator) -> (frame: string, granted, ok: bool) {
+permission_reply :: proc(call: Envelope, session: string, stale: bool, a: mem.Allocator, lasting := true) -> (frame: string, granted, ok: bool) {
  cancelled, good := peer_reply(call, a)
  if !good { return "", false, false }
  if stale || session == "" || call.method != "session/request_permission" { return cancelled, false, true }
@@ -193,6 +193,7 @@ permission_reply :: proc(call: Envelope, session: string, stale: bool, a: mem.Al
  chosen: wire.Json
  have := false
  for wanted in ([2]string{"allow_once", "allow_always"}) {
+  if wanted == "allow_always" && !lasting { break }
   for option in options.items {
    kind, has, kind_ok := wire.json_string(option, "kind")
    if has && kind_ok && kind == wanted { chosen = option; have = true; break }

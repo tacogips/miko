@@ -70,3 +70,10 @@ Codex supplies the workspace rule from `process`. ACP, Codex and Pi RPC discard
 unused echoed image strings through `wire/elide.odin` before buffering frames.
 The package dependency graph is unchanged. `mise run verify:image-input`
 exercises the public query and driver delivery with offline fixtures.
+
+Conversation options and the pre-prompt refusal field belong to `agent`.
+Claude re-exports its original type names. Codex, ACP and Cursor own their
+vendor confirmation and storage rules. The Codex end operation shares turn
+admission and process ownership and releases its private allocator before
+returning. `test:conversations` exercises the public APIs offline. The
+production package graph is unchanged.

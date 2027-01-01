@@ -29,8 +29,11 @@ first attempt per handle and completes validation before launch. Fail closed
 on nil options, wrong vendor or protocol (only 1.0), invalid enums, malformed
 UTF-8, NUL, blank prompt, schema, arguments, env, extra_env,
 endpoint, provider or key settings, web search, permissions beyond None or
-policy beyond NoTools. No automatic persistence (`session_reuse` must be
-false). Accept an explicit opaque vendor_session_id for resume. The image
+policy beyond NoTools. The legacy `session_reuse` flag is refused. A nil
+`Options.conversation` keeps the legacy opaque `vendor_session_id` argument.
+Explicit Create and Resume use the shared conversation type. Both require a
+reported chat ID, and Resume requires an exact match. The CLI stores chats in
+`Options.home` and refuses an explicit Ephemeral mode. The image
 query returns `.No` because the CLI has no documented attachment option.
 
 Require exact path matches with host authorization, clean absolute paths,
@@ -100,8 +103,9 @@ emission. Ignore unrelated metadata on recognized shapes.
 | type error, result with error subtype, is_error true or explicit non-null error | Failure takes precedence over success text. Never emit error contents. |
 
 Accept a consistent valid session_id on any record. Stage it until success,
-otherwise retain the caller's previous ID outside the turn. With no new ID
-return the supplied ID if any. Noko copies a successful ID before freeing
+otherwise retain the caller's previous ID outside the turn. With legacy options and no new ID,
+return the supplied ID if any. In an explicit kept mode a missing or different
+ID fails before the final snapshot and leaves the turn's outcome uncertain. Noko copies a successful ID before freeing
 the outcome and explicitly supplies it next time. A fresh call inherits
 nothing. The pinned delta, tool and result sequence establishes progress
 and final replacement. Requiring a terminal result is a stricter R4 rule.

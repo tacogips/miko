@@ -21,6 +21,8 @@ import "../wire"
 
 Handle :: struct {
 	options:       ^Options,
+	conversation: agent.Conversation_Options,
+	explicit_conversation: bool,
 	config:        agent.Session_Config,
 	start:         u64,
 	prompted:      bool,
@@ -48,6 +50,8 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	if e := validate_config(o, config); e.kind != .None {
 		return nil, e
 	}
+	conversation, explicit, conversation_error := resolve_conversation(o, config)
+	if conversation_error.kind != .None { return nil, conversation_error }
 	if available, memory_ok := paths_available(o, scratch); !available {
 		if !memory_ok {
 			return nil, {kind = .OutOfMemory}
@@ -60,6 +64,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	}
 	h.options = o
 	h.config = config
+	h.conversation, h.explicit_conversation = conversation, explicit
 	h.start = process.now_ms()
 	return rawptr(h), {}
 }
@@ -212,7 +217,7 @@ compose :: proc(t: ^Turn, input: agent.Turn_Input, r: ^Request) -> agent.Agent_E
 	if !model_ok {
 		return invalid("invalid resolved cursor model")
 	}
-	resume := c.vendor_session_id
+	resume := h.conversation.resume_id
 	build_request(r, h.options.executable, resume, model, "", c.access)
 	if !request_fits(r^, prompt_length(c.system_prompt, input.prompt), h.options.home, h.options.tmp_dir) {
 		return invalid("cursor request too large")
@@ -268,7 +273,7 @@ prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	defer wire.wipe_arena_destroy(&t.work)
 	s.sink = sink
 	s.cancel = cancel
-	s.resume = h.config.vendor_session_id
+	s.resume = h.conversation.resume_id
 	s.access = h.config.access
 	if s.access != .Locked {
 		s.line_limit, s.stdout_limit, s.record_limit = TOOL_FRAME_LIMIT, TOOL_STDOUT_LIMIT, TOOL_RECORD_LIMIT
@@ -335,6 +340,10 @@ prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	// Release was clean. Publish only if still live, after the final evidence.
 	if e := check_live(s); e.kind != .None {
 		return {}, settle_failure(&s.m, e)
+	}
+	if h.explicit_conversation && (s.staged_id == "" ||
+	   (h.conversation.mode == .Resume && s.staged_id != h.conversation.resume_id)) {
+		return {}, settle_failure(&s.m, {kind = .Protocol, message = "cursor conversation ID missing or mismatched"})
 	}
 	if e := emit(s, {kind = .ResponseSnapshot, text = s.staged_text}); e.kind != .None {
 		return {}, settle_failure(&s.m, e)

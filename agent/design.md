@@ -76,6 +76,7 @@ Agent_Error :: struct {
     code: i64,
     message: string,
     unknown_outcome, retryable: bool,
+    conversation_refused: bool,
 }
 Event_Kind :: enum u8 { TextDelta, ThinkingDelta, ResponseSnapshot, Warning, Usage, PermissionDenied }
 Event :: struct { kind: Event_Kind, text: string, usage: Usage }

@@ -330,6 +330,16 @@ test_open_failure_has_no_handle_and_no_close :: proc(t: ^testing.T) {
 	testing.expect_value(t, out.attempts, u32(0))
 }
 
+@(test)
+test_open_conversation_refusal_reaches_outcome :: proc(t: ^testing.T) {
+	script := Script{open_error = {kind = .Codex, code = -32601, conversation_refused = true}}
+	out := run_turn(scripted_driver(&script), default_config(.Codex), simple_input(), {}, {}, context.allocator)
+	defer free_outcome(&out, context.allocator)
+	testing.expect(t, out.err.conversation_refused)
+	testing.expect(t, !out.err.unknown_outcome)
+	testing.expect_value(t, out.attempts, u32(0))
+}
+
 NilHandle :: struct {
 	closes: int,
 }

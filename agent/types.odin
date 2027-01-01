@@ -134,6 +134,8 @@ Agent_Error :: struct {
 	code:                      i64,
 	message:                   string,
 	unknown_outcome, retryable: bool,
+	// The vendor refused the conversation operation before any prompt was written.
+	conversation_refused: bool,
 }
 
 Event_Kind :: enum u8 {

@@ -72,10 +72,19 @@ tool_update :: proc(ledger: ^agent.Tool_Ledger, update: wire.Json, sink: agent.E
 }
 
 // Exchange owns one ordered sequence of requests on an already launched stream.
+@(private)
+conversation_refusal :: proc(mode: agent.Conversation_Mode, e: agent.Agent_Error) -> agent.Agent_Error {
+ err := e
+ err.conversation_refused = mode != .Ephemeral
+ return err
+}
+
 exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, options: ^Options, blocks: []string, deadline: u64, sink: agent.Event_Sink, cancel: agent.Cancel, a: mem.Allocator, ledger: ^agent.Tool_Ledger = nil, images: []agent.Image_Input = nil) -> (result: agent.Turn_Result, err: agent.Agent_Error) {
  version := options.wire_version
  if version == 0 { version = 1 }
+ mode := options.conversation.mode
  session := config.vendor_session_id
+ if mode == .Resume { session = options.conversation.resume_id }
  s.eliding = len(images) > 0 || session != ""
  s.elide.key = "data"
  defer {
@@ -98,14 +107,20 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
   case 0: kind = .Initialize
   case 1:
    kind = .New
-   if session != "" { if !config.session_reuse || !load_allowed { return {}, {kind = .UnsupportedCapability, message = "ACP load not authorized"} }; kind = .Load }
+   if session != "" {
+    if (!config.session_reuse && mode != .Resume) || !load_allowed {
+     return {}, conversation_refusal(mode, {kind = .UnsupportedCapability, message = "ACP load not authorized"})
+    }
+    kind = .Load
+    s.loading_history = mode == .Resume
+   }
   case 2:
    if default_model(config.vendor, config.model, options.literal_model) { continue }
    if config.vendor == .Antigravity {
     // Only explicit new/load evidence authorizes selection; nothing is sent otherwise.
-    if e := selection_error(selection); e.kind != .None { return {}, e }
+    if e := selection_error(selection); e.kind != .None { return {}, conversation_refusal(mode, e) }
     kind = .Set_Model
-   } else if !models { if config.vendor == .OpenCodeAcp || config.vendor == .MuseAcp { continue }; return {}, {kind = .UnsupportedCapability, message = "ACP model selection unavailable"} }
+   } else if !models { if config.vendor == .OpenCodeAcp || config.vendor == .MuseAcp { continue }; return {}, conversation_refusal(mode, {kind = .UnsupportedCapability, message = "ACP model selection unavailable"}) }
    kind = .Set_Model
   case 3:
    kind = .Prompt
@@ -141,7 +156,7 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
     granting := permission && config.access == .DangerFullAccess
     reply: string
     granted, good: bool
-    if granting { reply, granted, good = permission_reply(env, session, s.frame_stale, a) } else { reply, good = peer_reply(env, a) }
+    if granting { reply, granted, good = permission_reply(env, session, s.frame_stale, a, lasting = mode == .Ephemeral) } else { reply, good = peer_reply(env, a) }
     if !good { return {}, {kind = .Protocol, message = "invalid ACP call"} }
     if e := stream_write_request(s, state, reply, false, deadline, cancel, false); e.kind != .None { e.unknown_outcome = unknown_outcome(state^); return {}, e }
     if granted { continue }
@@ -238,7 +253,11 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
     }
     continue
    }
-   if env.is_error { return {}, {kind = .Protocol, message = "ACP peer error", unknown_outcome = unknown_outcome(state^)} }
+   if env.is_error {
+    e := agent.Agent_Error{kind = .Protocol, message = "ACP peer error", unknown_outcome = unknown_outcome(state^)}
+    if kind == .New || kind == .Load || kind == .Set_Model { e = conversation_refusal(mode, e) }
+    return {}, e
+   }
    switch kind {
    case .Initialize:
     v, exists, good := wire.json_count(env.body, "protocolVersion")
@@ -258,24 +277,29 @@ exchange :: proc(s: ^Stream, state: ^State, config: agent.Session_Config, option
     }
    case .New:
     sid, exists, good := wire.json_string(env.body, "sessionId")
-    if !exists || !good || len(sid) > 1024 || strings.trim_space(sid) == "" { return {}, {kind = .Protocol, message = "invalid ACP session"} }
+    if !exists || !good || len(sid) > 1024 || strings.trim_space(sid) == "" ||
+       (mode != .Ephemeral && !session_id_ok(sid)) {
+     return {}, conversation_refusal(mode, {kind = .Protocol, message = "invalid ACP session"})
+    }
     copied, copied_ok := agent.dup_string(sid, a)
     if !copied_ok { return {}, {kind = .OutOfMemory} }
     session = copied
     _, models = wire.json_get(env.body, "models")
     if config.vendor == .Antigravity { selection = selection_evidence(env.body, config.model) }
    case .Load:
-    if env.body.kind != .Null && env.body.kind != .Object { return {}, {kind = .Protocol, message = "invalid ACP load result"} }
+    if env.body.kind != .Null && env.body.kind != .Object { return {}, conversation_refusal(mode, {kind = .Protocol, message = "invalid ACP load result"}) }
     sid, exists, good := wire.json_string(env.body, "sessionId")
-    if !good || (exists && sid != session) { return {}, {kind = .Protocol, message = "ACP session mismatch"} }
+    if !good || (exists && sid != session) { return {}, conversation_refusal(mode, {kind = .Protocol, message = "ACP session mismatch"}) }
     _, models = wire.json_get(env.body, "models")
     if config.vendor == .Antigravity { selection = selection_evidence(env.body, config.model) }
    case .Set_Model:
+    if (config.vendor == .Antigravity || mode != .Ephemeral) && !selection_ack(env.body, session, config.model) {
+     return {}, conversation_refusal(mode, {kind = .Protocol, message = "invalid ACP model acknowledgement"})
+    }
     if config.vendor == .Antigravity {
-     if !selection_ack(env.body, session, config.model) { return {}, {kind = .Protocol, message = "invalid ACP model acknowledgement"} }
      if !record_selection(state, true) { return {}, {kind = .Internal, message = "ACP selection state"} }
     }
-    if env.body.kind != .Object && env.body.kind != .Null { return {}, {kind = .Protocol, message = "invalid ACP model result"} }
+    if env.body.kind != .Object && env.body.kind != .Null { return {}, conversation_refusal(mode, {kind = .Protocol, message = "invalid ACP model result"}) }
    case .Prompt:
     usage, has_usage := wire.json_get(env.body, "usage")
     if has_usage { if e := output_decode_usage(&output, usage, sink); e.kind != .None { e.unknown_outcome = unknown_outcome(state^); return {}, e } }

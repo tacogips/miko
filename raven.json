@@ -3,6 +3,8 @@
   "models": {
     "acp/exposure.qnt": {"verify": ["safe"]},
     "claude/driver.qnt": {"verify": ["safe", "progress"]},
+    "codex/driver.qnt": {"init": "init_any"},
+    "codex/driver_kept.qnt": {"init": "init_kept", "step": "step_kept", "verify": ["safe"]},
     "codex/driver_bounded.qnt": {"init": "init", "step": "step_bounded", "verify": ["safe"]},
     "codex/steer.qnt": {"verify": ["safe"]},
     "cursor/driver.qnt": {"verify": ["safe"]},

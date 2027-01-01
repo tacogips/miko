@@ -25,6 +25,8 @@ Options :: struct {
 	tmp_dir:     string, // private TMPDIR, distinct from the other two
 	timeout_ms:  u64, // positive turn budget in ms, started at open
 	effort_form: Effort_Form, // how an effort is written into the model
+	// A nil value selects the legacy behavior. The CLI stores chats in HOME.
+	conversation: Maybe(agent.Conversation_Options),
 }
 
 // driver binds a synchronous agent.Driver to options. options must outlive

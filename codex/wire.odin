@@ -285,19 +285,37 @@ build_initialized :: proc(b: ^Wbuf) -> bool {
 	return wb_put(b, `{"method":"initialized","params":{}}` + "\n")
 }
 
-build_thread_start :: proc(b: ^Wbuf, cwd, model: string, access: agent.Access_Level = .Locked) -> bool {
+build_thread_start :: proc(b: ^Wbuf, cwd, model: string, access: agent.Access_Level = .Locked, ephemeral := true) -> bool {
+	return wb_put(b, `{"id":2,"method":"thread/start","params":{"ephemeral":`) &&
+	       wb_put(b, "true" if ephemeral else "false") && wb_put_byte(b, ',') &&
+	       put_thread_limits(b, cwd, model, access) && wb_put(b, "}}\n")
+}
+
+build_thread_resume :: proc(b: ^Wbuf, id, cwd, model: string, access: agent.Access_Level) -> bool {
+	return wb_put(b, `{"id":2,"method":"thread/resume","params":{"threadId":`) &&
+	       wb_put_json(b, id) && wb_put(b, `,"excludeTurns":true,`) &&
+	       put_thread_limits(b, cwd, model, access) && wb_put(b, "}}\n")
+}
+
+build_thread_end :: proc(b: ^Wbuf, id: string, how: Conversation_End) -> bool {
+	method := "thread/delete" if how == .Delete else "thread/archive"
+	return wb_put(b, `{"id":2,"method":"`) && wb_put(b, method) &&
+	       wb_put(b, `","params":{"threadId":`) && wb_put_json(b, id) && wb_put(b, "}}\n")
+}
+
+put_thread_limits :: proc(b: ^Wbuf, cwd, model: string, access: agent.Access_Level) -> bool {
 	sandbox, config := "read-only", THREAD_CONFIG
 	if access != .Locked {
 		sandbox, config = agent.access_level_id(access), THREAD_CONFIG_TOOLS
 	}
-	ok := wb_put(b, `{"id":2,"method":"thread/start","params":{"ephemeral":true,"cwd":`) &&
+	ok := wb_put(b, `"cwd":`) &&
 	      wb_put_json(b, cwd) &&
 	      wb_put(b, `,"sandbox":"`) && wb_put(b, sandbox) &&
 	      wb_put(b, `","approvalPolicy":"never","config":`) && wb_put(b, config)
 	if ok && model != "" {
 		ok = wb_put(b, `,"model":`) && wb_put_json(b, model)
 	}
-	return ok && wb_put(b, "}}\n")
+	return ok
 }
 
 build_interrupt :: proc(b: ^Wbuf, thread, turn: string) -> bool {

@@ -100,7 +100,7 @@ validate_config :: proc(o: ^Options, c: agent.Session_Config) -> agent.Agent_Err
 		return unsupported("cursor cannot confine writes to the workspace")
 	}
 	if c.session_reuse {
-		return unsupported("cursor does not persist sessions")
+		return unsupported("cursor does not support legacy session_reuse")
 	}
 	if !process.valid_text(c.system_prompt) {
 		return invalid("invalid cursor system prompt")
@@ -112,6 +112,22 @@ validate_config :: proc(o: ^Options, c: agent.Session_Config) -> agent.Agent_Err
 		return invalid("invalid cursor session ID")
 	}
 	return {}
+}
+
+@(private)
+resolve_conversation :: proc(o: ^Options, c: agent.Session_Config) -> (agent.Conversation_Options, bool, agent.Agent_Error) {
+	conversation, explicit := o.conversation.?
+	if !explicit { return {.Resume, c.vendor_session_id}, false, {} }
+	if !agent.valid_conversation(conversation, name_ok) {
+		return {}, false, invalid("invalid cursor conversation options")
+	}
+	if conversation.mode == .Ephemeral {
+		return {}, false, unsupported("cursor always stores chats in its home")
+	}
+	if c.vendor_session_id != "" {
+		return {}, false, invalid("conflicting cursor session ID")
+	}
+	return conversation, true, {}
 }
 
 blank :: proc(s: string) -> bool {

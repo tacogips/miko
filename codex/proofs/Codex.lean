@@ -121,6 +121,7 @@ theorem missing_turn_never_matches (bt bu t : Option Nat) : matchScope bt bu t n
 /-- Abstract turn state. `terminal`: 0 none, 1 completed, 2 failed,
 3 interrupted, 4 bad status. `pending` is 3 while turn/start awaits its reply. -/
 structure S where
+  kept : Bool
   pending : Nat
   started : Bool
   sent : Bool
@@ -136,8 +137,8 @@ structure S where
   success : Bool
   unknown : Bool
 
-def S0 : S :=
-  { pending := 0, started := false, sent := false, rejected := false, turnBound := false,
+def S0 (kept : Bool) : S :=
+  { kept := kept, pending := 0, started := false, sent := false, rejected := false, turnBound := false,
     acked := false, terminal := 0, stopped := false, cancelled := false, failed := false,
     tool := false, done := false, success := false, unknown := false }
 
@@ -145,7 +146,7 @@ def okVerdict (s : S) : Bool :=
   decide (s.terminal = 1) && !s.failed && !s.tool && !s.cancelled
 
 def definitive (s : S) : Bool :=
-  s.rejected || decide (s.terminal = 1) || decide (s.terminal = 2) || decide (s.terminal = 3)
+  (s.rejected && !s.kept) || decide (s.terminal = 1) || decide (s.terminal = 2) || decide (s.terminal = 3)
 
 inductive Step : S → S → Prop where
   | writePart (s : S) : s.stopped = false → s.started = false →
@@ -171,7 +172,7 @@ inductive Step : S → S → Prop where
                       unknown := !(okVerdict s) && s.sent && !(definitive s) }
 
 inductive Reach : S → Prop where
-  | init : Reach S0
+  | init (kept : Bool) : Reach (S0 kept)
   | step {s t : S} : Reach s → Step s t → Reach t
 
 def Inv (s : S) : Prop :=
@@ -191,7 +192,7 @@ def Inv (s : S) : Prop :=
   (s.done = true → s.success = okVerdict s) ∧
   (s.unknown = true → s.done = true)
 
-theorem inv_init : Inv S0 := by
+theorem inv_init (kept : Bool) : Inv (S0 kept) := by
   simp [Inv, S0, definitive, okVerdict]
 
 theorem inv_step {s t : S} (h : Inv s) (st : Step s t) : Inv t := by
@@ -200,7 +201,7 @@ theorem inv_step {s t : S} (h : Inv s) (st : Step s t) : Inv t := by
 
 theorem inv_reach {s : S} (h : Reach s) : Inv s := by
   induction h with
-  | init => exact inv_init
+  | init kept => exact inv_init kept
   | step _ st ih => exact inv_step ih st
 
 /-- Success implies an explicit matching completion on a bound, acknowledged,
@@ -228,6 +229,15 @@ theorem unknown_after_failure {s : S} (h : Reach s) (hd : s.done = true) (hs : s
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, i12, _⟩ := inv_reach h
   rw [i12 hd]
   simp [definitive, hs, hsent, hrej, ht]
+
+/-- In a kept conversation a rejected prompt is never reported as not delivered:
+the vendor may have stored it. -/
+theorem kept_rejection_unknown {s : S} (h : Reach s) (hd : s.done = true) (hs : s.success = false)
+    (hsent : s.sent = true) (hk : s.kept = true) (ht : s.terminal = 0) :
+    s.unknown = true := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, i12, _⟩ := inv_reach h
+  rw [i12 hd]
+  simp [definitive, hs, hsent, hk, ht]
 
 /-- Uncertainty is never reported together with success. -/
 theorem unknown_not_success {s : S} (h : Reach s) (hu : s.unknown = true) : s.success = false := by

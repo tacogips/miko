@@ -46,6 +46,10 @@ Options :: struct {
 	spawn_hook:        proc(ctx: rawptr, pid: c.int),
 	hook_ctx:          rawptr,
 	steer:             Steer_Hooks,
+	conversation: agent.Conversation_Options,
+	// Create only. id is borrowed for the call.
+	conversation_opened: proc(ctx: rawptr, id: string),
+	conversation_ctx: rawptr, // lifetime: owned by the caller until close
 }
 
 Limits :: struct {
@@ -54,6 +58,11 @@ Limits :: struct {
 }
 
 Handle :: struct {
+	ask: Thread_Ask,
+	ask_id: string,
+	thread_written: bool,
+	usage_base: agent.Usage,
+	have_usage_base: bool,
 	limits:                                  Limits,
 	scratch:                                 mem.Allocator,
 	exe, cwd:                                cstring,
@@ -249,6 +258,44 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	if !limits_ok {
 		return nil, make_error(.InvalidParams, 0, "invalid driver options")
 	}
+	if options == nil || !agent.valid_conversation(options.conversation) {
+		if options != nil { return nil, make_error(.InvalidParams, 0, "invalid driver options") }
+		return nil, admit_config(config, options)
+	}
+	conversation := options.conversation
+	ask := Thread_Ask.Start
+	switch conversation.mode {
+	case .Ephemeral:
+	case .Create: ask = .Create
+	case .Resume: ask = .Resume
+	}
+	h, e := negotiate(options, limits, config, cancel, scratch, ask, conversation.resume_id)
+	if e.kind != .None { return nil, e }
+	if cancel_requested(cancel) {
+		request_cancel(h)
+	}
+	if h.core.phase == .Ready && !h.core.cancelled {
+		step(h, .Open_Done)
+		h.cancel = {}
+		if ask == .Create && options.conversation_opened != nil {
+			options.conversation_opened(options.conversation_ctx, h.thread_id)
+		}
+		return rawptr(h), agent.Agent_Error{}
+	}
+	if h.core.phase != .Stopped {
+		fault(h, .Internal, 0)
+	}
+	step(h, .Decide)
+	oerr := outcome_error(h)
+	oerr.conversation_refused = h.core.refused && h.core.verdict == .Failed
+	teardown(h)
+	release_handle(h)
+	return nil, oerr
+}
+
+@(private)
+negotiate :: proc(options: ^Options, limits: Limits, config: agent.Session_Config, cancel: agent.Cancel,
+	scratch: mem.Allocator, ask: Thread_Ask, id: string) -> (^Handle, agent.Agent_Error) {
 	if e := admit_config(config, options); e.kind != .None {
 		return nil, e
 	}
@@ -305,7 +352,9 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	wd, w_ok := agent.dup_string(config.working_dir, scratch)
 	ch, c_ok := agent.dup_string(codex_home, scratch)
 	arg1, a_ok := process.to_cstr("app-server", scratch)
-	if !(m_ok && s_ok && w_ok && c_ok && a_ok) {
+	ask_id, id_ok := agent.dup_string(id, scratch)
+	if !(m_ok && s_ok && w_ok && c_ok && a_ok && id_ok) {
+		wire.wipe_string(ask_id)
 		wire.wipe_string(model)
 		wire.wipe_string(sys)
 		wire.wipe_string(wd)
@@ -313,6 +362,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 		process.wipe_envp(envp)
 		return nil, make_error(.OutOfMemory, 0, "")
 	}
+	h.ask, h.ask_id = ask, ask_id
 	h.exe, h.cwd = exe, cwd
 	h.argv = [3]cstring{exe, arg1, nil}
 	h.envp = envp
@@ -324,6 +374,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	h.hook_ctx = options.hook_ctx
 	h.steer_hooks = options.steer
 	if !init_handle(h, limits, scratch) {
+		wire.wipe_string(ask_id)
 		wire.wipe_string(model)
 		wire.wipe_string(sys)
 		wire.wipe_string(wd)
@@ -339,22 +390,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	}
 
 	pump(h, process.now_ms() + limits.startup_ms, true)
-	if cancel_requested(cancel) {
-		request_cancel(h)
-	}
-	if h.core.phase == .Ready && !h.core.cancelled {
-		step(h, .Open_Done)
-		h.cancel = {}
-		return rawptr(h), agent.Agent_Error{}
-	}
-	if h.core.phase != .Stopped {
-		fault(h, .Internal, 0)
-	}
-	step(h, .Decide)
-	oerr := outcome_error(h)
-	teardown(h)
-	release_handle(h)
-	return nil, oerr
+	return h, {}
 }
 
 // init_handle prepares the in-memory state of a session: buffers, queues, the
@@ -363,7 +399,7 @@ init_handle :: proc(h: ^Handle, limits: Limits, scratch: mem.Allocator) -> bool 
 	h.limits = limits
 	h.scratch = scratch
 	process.child_init(&h.child)
-	h.core = core_init(EARLY_MAX_DEFAULT)
+	h.core = core_init(EARLY_MAX_DEFAULT, ask_mode(h.ask))
 	agent.tool_ledger_init(&h.tools, scratch)
 	wb_init(&h.line, scratch)
 	wb_init(&h.outbox, scratch)
@@ -399,6 +435,7 @@ release_handle :: proc(h: ^Handle) {
 	wire.wipe_string(h.system_prompt)
 	wire.wipe_string(h.model)
 	wire.wipe_string(h.codex_home)
+	wire.wipe_string(h.ask_id)
 	wire.wipe_string(h.thread_id)
 	wire.wipe_string(h.turn_id)
 	process.wipe_envp(h.envp)
@@ -459,6 +496,11 @@ close_session :: proc(handle: rawptr, scratch: mem.Allocator) -> agent.Agent_Err
 	step(h, .Close)
 	release_handle(h)
 	h.closed = true
+	return cleanup_error(h)
+}
+
+@(private)
+cleanup_error :: proc(h: ^Handle) -> agent.Agent_Error {
 	if h.overrun {
 		return make_error(.CloseTimeout, 0, "child reap exceeded its budget")
 	}

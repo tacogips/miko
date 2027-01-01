@@ -3,7 +3,7 @@ package main
 // Replays ITF traces of codex/driver.qnt against the production transition
 // function (codex/machine.odin, the same core_step the driver pump calls).
 //
-//   codex-replay [--mutate-reaps | --mutate-correlation] trace.itf.json...
+//   codex-replay [--mutate-reaps | --mutate-correlation | --mutate-refused] trace.itf.json...
 //
 // Each state's action input is only its `op` name (plus the initial early
 // bound); the expected observables are read separately and compared field by
@@ -17,9 +17,10 @@ import "core:os"
 
 import q "../../vendor/raven/quint-odin"
 import codex ".."
+import "../../agent"
 
 Mutate :: struct {
-	reaps, correlation: bool,
+	reaps, correlation, refused: bool,
 }
 
 mutate := Mutate{}
@@ -104,7 +105,19 @@ step :: proc(state: ^codex.Core, row: q.Row) -> bool {
 			fmt.eprintln("init state has no early_max")
 			return false
 		}
-		state^ = codex.core_init(int(bound))
+		name_mode, have_mode := s["mode"].(string)
+		mode: agent.Conversation_Mode
+		switch name_mode {
+		case "ephemeral": mode = .Ephemeral
+		case "create": mode = .Create
+		case "resume": mode = .Resume
+		case: have_mode = false
+		}
+		if !have_mode {
+			fmt.eprintln("init state has no valid mode")
+			return false
+		}
+		state^ = codex.core_init(int(bound), mode)
 		return true
 	}
 	op, in_, ok := input_for(state, name)
@@ -162,6 +175,7 @@ matches :: proc(c: ^codex.Core, row: q.Row) -> bool {
 		pending_shift = 1
 	}
 	good := true
+	if !field_str(s, "mode", codex.mode_name(c.mode)) { good = false }
 	if !field_str(s, "phase", codex.phase_name(c.phase)) { good = false }
 	if !field_str(s, "terminal", codex.terminal_name(c.terminal)) { good = false }
 	if !field_str(s, "verdict", codex.verdict_name(c.verdict)) { good = false }
@@ -180,6 +194,7 @@ matches :: proc(c: ^codex.Core, row: q.Row) -> bool {
 		if !field_int(s, f.name, f.value, f.shift) { good = false }
 	}
 	flags := [?]Bool_Field{
+		{"refused", c.refused && !mutate.refused},
 		{"initialized", c.initialized}, {"thread_bound", c.thread_bound}, {"turn_bound", c.turn_bound},
 		{"handle_out", c.handle_out}, {"prompted", c.prompted}, {"sent", c.sent}, {"acked", c.acked},
 		{"rejected", c.rejected}, {"sealed", c.sealed}, {"cancelled", c.cancelled}, {"failed", c.failed},
@@ -204,12 +219,14 @@ main :: proc() {
 			mutate.reaps = true
 		case "--mutate-correlation":
 			mutate.correlation = true
+		case "--mutate-refused":
+			mutate.refused = true
 		case:
 			append(&paths, arg)
 		}
 	}
 	if len(paths) == 0 {
-		fmt.eprintln("usage: codex-replay [--mutate-reaps | --mutate-correlation] trace.itf.json...")
+		fmt.eprintln("usage: codex-replay [--mutate-reaps | --mutate-correlation | --mutate-refused] trace.itf.json...")
 		os.exit(2)
 	}
 	model := q.Model(codex.Core){

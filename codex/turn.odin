@@ -196,6 +196,21 @@ teardown :: proc(h: ^Handle) {
 	if h.reaped {
 		return
 	}
+	if h.ask != .Start && (h.core.prompted || ending(h.ask) && h.core.thread_bound) &&
+	   !h.lost && !h.core.exited && process.leader_pid(&h.child) > 0 {
+		process.close_stdin(&h.child)
+		end := process.now_ms() + h.limits.grace_ms
+		for {
+			info := process.inspect_exit(&h.child)
+			if info.state != .Running {
+				observe_exit(h, info)
+				break
+			}
+			left := process.remaining_ms(end, process.now_ms())
+			if left == 0 { break }
+			process.sleep_ms(min(left, u64(process.IDLE_SLEEP_MS)))
+		}
+	}
 	known := process.Exit_State.Running
 	if h.lost {
 		known = .Lost
@@ -281,6 +296,12 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	if input.effort_override != .Unset {
 		effort = input.effort_override
 	}
+	vendor_id: string
+	if h.ask == .Create || h.ask == .Resume {
+		ok: bool
+		vendor_id, ok = agent.dup_string(h.thread_id, scratch)
+		if !ok { return {}, {kind = .OutOfMemory} }
+	}
 	// Encode before any state change: an invalid or oversize request writes
 	// no turn byte and leaves the session untouched.
 	start := h.outbox.n
@@ -332,6 +353,7 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	}
 	result.tools = h.tools.counts
 	result.stop_reason = "end_turn"
+	result.vendor_session_id = vendor_id
 	if h.have_usage {
 		result.usage = h.last_usage
 	}

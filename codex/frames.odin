@@ -157,7 +157,7 @@ advance :: proc(h: ^Handle) {
 				return
 			}
 			start = h.outbox.n
-			if !build_thread_start(&h.outbox, h.cwd_s, h.model, h.access) {
+			if !build_thread_ask(h) {
 				fault(h, .Memory, 0)
 				return
 			}
@@ -166,236 +166,7 @@ advance :: proc(h: ^Handle) {
 	}
 }
 
-// --- JSON helpers ---------------------------------------------------------------------------
-
-json_i64 :: proc(v: wire.Json) -> (n: i64, ok: bool) {
-	if v.kind != .Number {
-		return 0, false
-	}
-	t := v.text
-	neg := false
-	i := 0
-	if len(t) > 0 && t[0] == '-' {
-		neg = true
-		i = 1
-	}
-	if i >= len(t) {
-		return 0, false
-	}
-	acc: u64 = 0
-	for ; i < len(t); i += 1 {
-		ch := t[i]
-		if ch < '0' || ch > '9' {
-			return 0, false
-		}
-		d := u64(ch - '0')
-		if acc > (max(u64) - d) / 10 {
-			return 0, false
-		}
-		acc = acc * 10 + d
-	}
-	if neg {
-		if acc > 9223372036854775808 {
-			return 0, false
-		}
-		if acc == 0 {
-			return 0, true
-		}
-		return -i64(acc - 1) - 1, true
-	}
-	if acc > u64(max(i64)) {
-		return 0, false
-	}
-	return i64(acc), true
-}
-
-// nonblank_string reads an optional nonblank string. ok is false for a present
-// value of another type or a blank string.
-nonblank_string :: proc(v: wire.Json, key: string) -> (s: string, present: bool, ok: bool) {
-	item, found := wire.json_get(v, key)
-	if !found || item.kind == .Null {
-		return "", false, true
-	}
-	if item.kind != .String || strings.trim_space(item.text) == "" {
-		return "", true, false
-	}
-	return item.text, true, true
-}
-
-// alias_pair reads obj[key] and obj[nested].id and requires agreement.
-alias_pair :: proc(obj: wire.Json, key, nested: string) -> (s: string, have: bool, conflict: bool) {
-	a, a_present, a_ok := nonblank_string(obj, key)
-	if !a_ok {
-		return "", false, true
-	}
-	b: string
-	b_present := false
-	if inner, found := wire.json_get(obj, nested); found && inner.kind != .Null {
-		if inner.kind != .Object {
-			return "", false, true
-		}
-		bs, bp, bok := nonblank_string(inner, "id")
-		if !bok {
-			return "", false, true
-		}
-		b, b_present = bs, bp
-	}
-	if a_present && b_present {
-		if a != b {
-			return "", false, true
-		}
-		return a, true, false
-	}
-	if a_present {
-		return a, true, false
-	}
-	if b_present {
-		return b, true, false
-	}
-	return "", false, false
-}
-
-ident_of :: proc(params: wire.Json) -> Ident {
-	if params.kind != .Object {
-		return Ident{}
-	}
-	id: Ident
-	t, th, tc := alias_pair(params, "threadId", "thread")
-	u, uh, uc := alias_pair(params, "turnId", "turn")
-	id.thread, id.have_thread = t, th
-	id.turn, id.have_turn = u, uh
-	id.conflict = tc || uc
-	return id
-}
-
-// --- envelope --------------------------------------------------------------------------------
-
-Env_Kind :: enum u8 {
-	Reply,
-	Request,
-	Notification,
-}
-
-Env :: struct {
-	kind:     Env_Kind,
-	id:       Req_Id,
-	id_kind:  Id_Kind,
-	method:   string,
-	shape:    Shape,
-	result:   wire.Json,
-	params:   wire.Json,
-	rpc_code: i64,
-}
-
-// decode_envelope accepts exactly one JSON-RPC-like object. A reply must carry
-// a typed ID; a method with an ID is a server request, without one a
-// notification. Mixed shapes, null IDs and unknown ID types are malformed.
-decode_envelope :: proc(v: wire.Json) -> (e: Env, ok: bool) {
-	if v.kind != .Object {
-		return {}, false
-	}
-	if ver, found := wire.json_get(v, "jsonrpc"); found {
-		if ver.kind != .String || ver.text != "2.0" {
-			return {}, false
-		}
-	}
-	method_v, has_method := wire.json_get(v, "method")
-	id_v, has_id := wire.json_get(v, "id")
-	result_v, has_result := wire.json_get(v, "result")
-	error_v, has_error := wire.json_get(v, "error")
-	params_v, has_params := wire.json_get(v, "params")
-	e.params = params_v
-	if has_id {
-		switch id_v.kind {
-		case .Number:
-			n, nok := json_i64(id_v)
-			if !nok {
-				return {}, false
-			}
-			e.id_kind = .Int
-			e.id = Req_Id{i = n}
-		case .String:
-			e.id_kind = .Str
-			e.id = Req_Id{is_str = true, s = id_v.text}
-		case .Null, .Bool, .Array, .Object:
-			return {}, false
-		}
-	}
-	if has_method {
-		if method_v.kind != .String || len(method_v.text) == 0 || has_result || has_error {
-			return {}, false
-		}
-		// A server request carries no params, null, or one object. Anything
-		// else is malformed, not an unscoped request to answer.
-		if has_id && has_params && params_v.kind != .Null && params_v.kind != .Object {
-			return {}, false
-		}
-		e.method = method_v.text
-		e.kind = .Request if has_id else .Notification
-		return e, true
-	}
-	if !has_id {
-		return {}, false
-	}
-	e.kind = .Reply
-	switch {
-	case has_result && has_error:
-		e.shape = .Both
-	case has_result:
-		e.shape = .Result
-		e.result = result_v
-	case has_error:
-		e.shape = .Error
-		if error_v.kind != .Object {
-			return {}, false
-		}
-		code_v, found := wire.json_get(error_v, "code")
-		if !found {
-			return {}, false
-		}
-		code, cok := json_i64(code_v)
-		if !cok {
-			return {}, false
-		}
-		e.rpc_code = code
-	case:
-		e.shape = .Neither
-	}
-	return e, true
-}
-
 // --- reply checks -----------------------------------------------------------------------------
-
-// sandbox_echo_ok judges the sandbox the server says it applied. .Locked keeps
-// the present rule: checked only when present. A tool level requires it, and
-// only the level that was asked for is accepted.
-sandbox_echo_ok :: proc(access: agent.Access_Level, result: wire.Json) -> bool {
-	sb, found := wire.json_get(result, "sandbox")
-	if !found || sb.kind == .Null {
-		return access == .Locked
-	}
-	value: string
-	if sb.kind == .String {
-		value = sb.text
-	} else if sb.kind == .Object {
-		ty, tp, tok := nonblank_string(sb, "type")
-		if !tok || !tp {
-			return false
-		}
-		value = ty
-	} else {
-		return false
-	}
-	switch access {
-	case .Locked, .ReadOnly:
-		return value == "read-only" || value == "readOnly"
-	case .WorkspaceWrite:
-		return value == "workspace-write" || value == "workspaceWrite"
-	case .DangerFullAccess:
-		return value == "danger-full-access" || value == "dangerFullAccess"
-	}
-	return false
-}
 
 // check_result validates the result of the pending request and returns the
 // identity it carries (thread for 2, turn for 3).
@@ -412,6 +183,7 @@ check_result :: proc(h: ^Handle, id: u8, result: wire.Json) -> (identity: string
 		}
 		return "", true
 	case 2:
+		if ending(h.ask) { return h.ask_id, result.kind == .Object }
 		if result.kind != .Object {
 			return "", false
 		}
@@ -441,18 +213,14 @@ check_result :: proc(h: ^Handle, id: u8, result: wire.Json) -> (identity: string
 		if wd, present, ok := nonblank_string(result, "cwd"); !ok || (present && wd != h.cwd_s) {
 			return "", false
 		}
-		switch {
-		case flat_present && nested_present:
-			if flat != nested {
-				return "", false
-			}
-			return flat, true
-		case flat_present:
-			return flat, true
-		case nested_present:
-			return nested, true
+		if flat_present && nested_present && flat != nested {
+			return "", false
 		}
-		return "", false
+		identity = flat if flat_present else nested
+		if h.ask == .Start {
+			return identity, flat_present || nested_present
+		}
+		return identity, kept_reply_ok(h, result, identity)
 	case 3:
 		if result.kind != .Object {
 			return "", false
@@ -683,49 +451,10 @@ map_note :: proc(h: ^Handle, method: string, params: wire.Json) -> (m: Mapped, o
 			m.note = .Tool
 		}
 	case "thread/tokenUsage/updated":
-		tu, found := wire.json_get(params, "tokenUsage")
-		if !found || tu.kind != .Object {
-			return {}, false
-		}
-		u: agent.Usage
-		if total, tf := wire.json_get(tu, "total"); tf && total.kind != .Null {
-			if total.kind != .Object {
-				return {}, false
-			}
-			fields := [?]struct {
-				key:   string,
-				field: agent.Usage_Field,
-			}{
-				{"inputTokens", .Input},
-				{"outputTokens", .Output},
-				{"cachedInputTokens", .Cached_Input},
-				{"totalTokens", .Total},
-				{"reasoningOutputTokens", .Reasoning_Output},
-			}
-			for f in fields {
-				n, present, cok := wire.json_count(total, f.key)
-				if !cok {
-					return {}, false
-				}
-				if !present {
-					continue
-				}
-				u.present += {f.field}
-				switch f.field {
-				case .Input:            u.input_tokens = n
-				case .Output:           u.output_tokens = n
-				case .Cached_Input:     u.cached_input_tokens = n
-				case .Total:            u.total_tokens = n
-				case .Reasoning_Output: u.reasoning_output_tokens = n
-				case .Context_Used, .Context_Window, .Cost_USD:
-				}
-			}
-		}
-		if n, present, cok := wire.json_count(tu, "modelContextWindow"); !cok {
-			return {}, false
-		} else if present {
-			u.present += {.Context_Window}
-			u.context_window = n
+		u, valid := usage_of(params)
+		if !valid { return {}, false }
+		if h.ask == .Resume {
+			u = usage_since(h.usage_base, h.have_usage_base, u)
 		}
 		if u.present != {} {
 			m.note, m.ev, m.usage = .Display, .Usage, u
@@ -851,7 +580,7 @@ handle_reply :: proc(h: ^Handle, e: Env) {
 	before := h.core.phase
 	eff := step(h, .Reply, Input{id_kind = e.id_kind, id = e.id.i, shape = e.shape, valid = valid})
 	after := h.core.phase
-	if before == .Thread && after == .Ready {
+	if before == .Thread && after == .Ready && !ending(h.ask) {
 		s, ok := agent.dup_string(identity, h.scratch)
 		if !ok {
 			fault(h, .Memory, 0)
@@ -904,6 +633,7 @@ handle_request :: proc(h: ^Handle, e: Env) {
 }
 
 handle_note :: proc(h: ^Handle, e: Env, from_queue: bool) {
+	note_usage_base(h, e.method, e.params)
 	scope := scope_classify(h.core.thread_bound, h.thread_id, h.core.turn_bound, h.turn_id, ident_of(e.params))
 	m := Mapped{note = .Other}
 	if scope == .Match {
@@ -1176,6 +906,7 @@ write_once :: proc(h: ^Handle) {
 	h.out_off += n
 	for len(h.marks) > 0 && process.stdin_open(&h.child) {
 		mk := &h.marks[0]
+		if mk.op == .Sent_Thread && h.out_off > mk.start { h.thread_written = true }
 		if mk.latch_sent && !mk.latched && h.out_off > mk.start {
 			mk.latched = true
 			step(h, .Write_Turn_Part)

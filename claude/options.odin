@@ -13,32 +13,10 @@ import "../agent"
 import "../process"
 import "../wire"
 
-Conversation_Mode :: enum u8 {Ephemeral, Create, Resume}
-
-Conversation_Options :: struct {
-	mode: Conversation_Mode,
-	resume_id: string,
-}
-
-MAX_CONVERSATION_ID :: 256
-
-valid_conversation_id :: proc(id: string) -> bool {
-	if len(id) == 0 || len(id) > MAX_CONVERSATION_ID {return false}
-	for c,i in transmute([]u8)id {
-		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {continue}
-		if i == 0 || (c != '_' && c != '-') {return false}
-	}
-	return true
-}
-
-@(private)
-valid_conversation :: proc(options: Conversation_Options) -> bool {
-	switch options.mode {
-	case .Ephemeral, .Create: return options.resume_id == ""
-	case .Resume: return valid_conversation_id(options.resume_id)
-	}
-	return false
-}
+Conversation_Mode :: agent.Conversation_Mode
+Conversation_Options :: agent.Conversation_Options
+MAX_CONVERSATION_ID :: agent.MAX_CONVERSATION_ID
+valid_conversation_id :: agent.valid_conversation_id
 
 // Options bounds one driver. Zero fields select defaults. The caller keeps the
 // value immutable for the synchronous run; open snapshots it.
@@ -223,7 +201,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	conversation: Conversation_Options
 	if options != nil {conversation = options.conversation}
 	limits, limits_ok := resolve_options(options)
-	if !limits_ok || !valid_conversation(conversation) {
+	if !limits_ok || !agent.valid_conversation(conversation) {
 		return nil, make_error(.InvalidParams, 0, "invalid driver options")
 	}
 	if config.protocol_version != agent.AGENT_PROTOCOL_VERSION {

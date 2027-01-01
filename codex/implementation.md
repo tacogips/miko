@@ -1,6 +1,6 @@
 # Codex driver implementation
 
-Status: **written, NOT compiled, NOT run.** Every shell approval for `odin`, `mise`, `python` and heredocs was denied in this session, so all work was done with Read/Write/Edit only. Expect compile-level fixes on first build. Nothing outside `codex/` was edited (`mise.toml` untouched, no git writes, no network).
+Historical first-pass status: **written, uncompiled and unrun at the time.** Every shell approval for `odin`, `mise`, `python` and heredocs was denied in this session, so all work was done with Read/Write/Edit only. Expect compile-level fixes on first build. Nothing outside `codex/` was edited (`mise.toml` untouched, no git writes, no network).
 
 ## Files
 
@@ -63,3 +63,15 @@ mise run test
 ## Likely first-build issues
 
 Odin syntax/typing details, `Dynamic_Arena` init signatures in the leak tests, Lean `simp_all` proofs, Quint `run` composition via `open_prefix`, and exact expected text per fixture scenario.
+
+## Kept conversations
+
+`conversation.odin` owns thread-request selection, confirmation, usage baselines,
+archive and delete. `envelope.odin` owns envelope and identity decoding. The
+handle owns its request ID. The result gets a scratch copy of the returned
+ID, so close can wipe the bound ID. The Create hook borrows that bound ID while
+running synchronously. Kept turns allow a grace interval to persist on EOF
+before the existing TERM and KILL sequence.
+
+See the [conversation migration](../docs/migration/miko-conversations.md) for
+verification and provider questions.

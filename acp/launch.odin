@@ -55,6 +55,11 @@ launch :: proc(out: ^Launch, o: ^Options, c: agent.Session_Config, input: agent.
  out.cwd, _ = process.to_cstr(c.working_dir, a)
  if out.exe == nil || out.cwd == nil { return {kind = .OutOfMemory} }
  if !process.is_regular_executable(out.exe) || !process.is_searchable_dir(out.cwd) { return {kind = .InvalidParams, message = "executable or working directory unavailable"} }
+ if o.conversation.mode != .Ephemeral {
+  home_c, ok := process.to_cstr(home, a)
+  if !ok { return {kind = .OutOfMemory} }
+  if !process.is_searchable_dir(home_c) { return {kind = .InvalidParams, message = "ACP conversation home unavailable"} }
+ }
  out.argv[0] = out.exe
  out.argv[1] = "acp"
  n := 2

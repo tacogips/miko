@@ -19,6 +19,9 @@ Options :: struct {
  literal_model: bool,
  // lifetime: caller owns this slot for the lifetime of these options.
  image_seen: ^agent.Image_Answer,
+ conversation: agent.Conversation_Options,
+ // Caller-owned existing directory used as HOME for Create and Resume.
+ conversation_home: string,
 }
 
 Handoff_Status :: enum u8 { Available, Frozen, Delivered, TooLarge, Uncertain, Closed }
@@ -91,6 +94,11 @@ default_model :: proc(v: agent.Vendor, model: string, literal := false) -> bool 
  return model == "" || (v == .OpenCodeAcp && model == "opencode") || (v == .MuseAcp && model == "muse")
 }
 
+@(private)
+session_id_ok :: proc(id: string) -> bool {
+ return len(id) <= 1024 && strings.trim_space(id) != "" && process.valid_text(id)
+}
+
 // Validation is deliberately independent of process launch.
 validate :: proc(o: ^Options, c: agent.Session_Config, input: agent.Turn_Input) -> agent.Agent_Error {
  if o == nil || !supported_profile(c.vendor) || (o.wire_version != 0 && o.wire_version != 1 && o.wire_version != 2) {
@@ -101,7 +109,7 @@ validate :: proc(o: ^Options, c: agent.Session_Config, input: agent.Turn_Input) 
   return {kind = .InvalidParams, message = "ACP shutdown budget exceeds limit"}
  }
  // Bound host-controlled strings before JSON encoding or process setup.
- if len(c.executable) > 4096 || len(c.working_dir) > 4096 || len(c.model) > 4096 || len(input.model_override) > 4096 || len(o.scratch_root) > 4096 || len(o.model_grant) > 4096 {
+ if len(c.executable) > 4096 || len(c.working_dir) > 4096 || len(c.model) > 4096 || len(input.model_override) > 4096 || len(o.scratch_root) > 4096 || len(o.conversation_home) > 4096 || len(o.model_grant) > 4096 {
   return {kind = .InvalidParams, message = "ACP path or model exceeds limit"}
  }
  if len(c.executable) == 0 || c.executable[0] != '/' || len(c.working_dir) == 0 || c.working_dir[0] != '/' || !process.valid_text(c.executable) || !process.valid_text(c.working_dir) {
@@ -133,7 +141,17 @@ validate :: proc(o: ^Options, c: agent.Session_Config, input: agent.Turn_Input) 
    return {kind = .UnsupportedCapability, message = "unsupported ACP arguments"}
   }
  }
- if c.vendor_session_id != "" && (!c.session_reuse || len(c.vendor_session_id) > 1024 || strings.trim_space(c.vendor_session_id) == "" || !process.valid_text(c.vendor_session_id)) {
+ if !agent.valid_conversation(o.conversation, session_id_ok) {
+  return {kind = .InvalidParams, message = "invalid ACP conversation options"}
+ }
+ home := o.conversation_home
+ if o.conversation.mode == .Ephemeral {
+  if home != "" { return {kind = .InvalidParams, message = "unexpected ACP conversation home"} }
+ } else if !process.abs_clean(home) || process.under(home, c.working_dir) || process.under(c.working_dir, home) ||
+           c.vendor_session_id != "" || c.session_reuse {
+  return {kind = .InvalidParams, message = "invalid ACP conversation home or legacy session options"}
+ }
+ if c.vendor_session_id != "" && (!c.session_reuse || !session_id_ok(c.vendor_session_id)) {
   return {kind = .InvalidParams, message = "invalid or unauthorized ACP session ID"}
  }
  if input.model_override != "" && input.model_override != c.model {

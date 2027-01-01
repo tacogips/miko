@@ -13,6 +13,7 @@
 //   mise exec -- quint run codex/driver.qnt --invariant=safe
 module driver {
   type State = {
+    mode: str, refused: bool,
     phase: str, terminal: str, verdict: str,
     pending: int, last_accept: int,
     initialized: bool, thread_bound: bool, turn_bound: bool,
@@ -30,6 +31,7 @@ module driver {
   }
 
   val init_state: State = {
+    mode: "ephemeral", refused: false,
     phase: "Fresh", terminal: "none", verdict: "pending",
     pending: 0, last_accept: 0,
     initialized: false, thread_bound: false, turn_bound: false,
@@ -68,15 +70,22 @@ module driver {
     if (or { x.phase == "Stopped", x.phase == "Fresh" }) x else stop({ ...x, failed: true })
 
   // ---- replies -----------------------------------------------------------------
+  pure def kept(x: State): bool = x.mode != "ephemeral"
+
+  // A kept conversation that was not created or continued: a typed refusal,
+  // and no prompt can follow it.
+  pure def refuse(x: State, x1: State): State =
+    fail_turn({ ...x1, refused: and { kept(x), x.pending == 2 } })
+
   pure def accept_error(x: State, x1: State): State =
     if (x.pending == 3) fail_turn({ ...x1, rejected: true })
     else if (x.pending == 4) { ...x1, interrupt_acked: true }
-    else fail_turn(x1)
+    else refuse(x, x1)
 
   pure def accept(x: State, shape: str, valid: bool): State = {
     val x1 = { ...x, pending: 0, last_accept: x.pending }
     if (shape == "error") accept_error(x, x1)
-    else if (not(valid)) fail_turn(x1)
+    else if (not(valid)) refuse(x, x1)
     else if (x.pending == 1) { ...x1, phase: "Negotiated" }
     else if (x.pending == 2) { ...x1, thread_bound: true, phase: "Ready" }
     else if (x.pending == 3)
@@ -197,13 +206,15 @@ module driver {
       else if (and { x.terminal == "completed", not(x.failed), not(x.tool_seen) }) "success"
       else if (x.terminal == "interrupted") "cancelled"
       else "failed"
-    val definitive = or { x.rejected, x.terminal == "completed", x.terminal == "failed", x.terminal == "interrupted" }
+    val definitive = or { and { x.rejected, not(kept(x)) }, x.terminal == "completed", x.terminal == "failed", x.terminal == "interrupted" }
     { ...x, done: true, verdict: v, retryable: false,
       unknown: and { v != "success", x.sent, not(definitive) } }
   }
 
   // ---- actions -----------------------------------------------------------------
-  action init = all { op' = "init", s' = init_state }
+  action init_as(m: str): bool = all { op' = "init", s' = { ...init_state, mode: m } }
+  action init = init_as("ephemeral")
+  action init_any = { nondet m = Set("ephemeral", "create", "resume").oneOf() init_as(m) }
 
   action do_spawn = all { g_spawn(s), s' = { ...s, spawns: 1, phase: "Spawned", stdin_open: true, out_open: true }, op' = "spawn" }
   action do_spawn_fail = all { g_spawn_fail(s), s' = stop({ ...s, failed: true }), op' = "spawn_fail" }
@@ -299,6 +310,10 @@ module driver {
                not(s.tool_seen), not(s.failed) } },
     or { s.terminal != "completed", s.turn_bound },
     or { not(s.unknown), and { s.sent, s.verdict != "success" } },
+    s.mode.in(Set("ephemeral", "create", "resume")),
+    or { not(s.refused), and { kept(s), not(s.sent), not(s.prompted), not(s.handle_out),
+         not(s.thread_bound), not(s.unknown), s.events == 0, s.phase == "Stopped", s.verdict != "success" } },
+    or { not(and { s.done, kept(s), s.rejected, s.verdict != "success" }), s.unknown },
     or { not(s.closed), and { live(s) == 0, not(s.stdin_open), not(s.out_open) } }
   }
 
@@ -466,4 +481,52 @@ module driver {
   run exit_before_terminal_run = open_prefix
     .then(do_reply_ok).then(do_exit_ok).then(do_decide)
     .expect(and { s.verdict == "failed", s.unknown, s.exited, s.phase == "Stopped", safe })
+
+  // ---- kept conversations ------------------------------------------------------
+  run ask_create = init_as("create").then(do_spawn).then(do_sent_initialize).then(do_reply_ok)
+    .then(do_sent_initialized).then(do_sent_thread)
+  run ask_resume = init_as("resume").then(do_spawn).then(do_sent_initialize).then(do_reply_ok)
+    .then(do_sent_initialized).then(do_sent_thread)
+  run create_run = ask_create.then(do_reply_ok).then(do_open_done).then(do_prompt_begin).then(do_sent_turn)
+    .then(do_reply_ok).then(do_note_display).then(do_note_completed).then(do_decide)
+    .then(do_exit_ok).then(do_kill).then(do_close_pipes).then(do_reap).then(do_close)
+    .expect(and { s.mode == "create", s.verdict == "success", s.closes == 1, not(s.refused), safe })
+  run resume_run = ask_resume.then(do_reply_ok).then(do_open_done).then(do_prompt_begin).then(do_sent_turn)
+    .then(do_reply_ok).then(do_note_display).then(do_note_completed).then(do_decide)
+    .then(do_term).then(do_exit_bad).then(do_close_pipes).then(do_kill).then(do_reap).then(do_close)
+    .expect(and { s.mode == "resume", s.verdict == "success", s.closes == 1, not(s.refused), safe })
+  run create_refused_run = ask_create.then(do_reply_err).then(do_decide)
+    .expect(and { s.refused, s.verdict == "failed", not(s.sent), not(s.unknown), safe })
+  run resume_refused_run = ask_resume.then(do_reply_err).then(do_decide)
+    .then(do_term).then(do_exit_bad).then(do_close_pipes).then(do_kill).then(do_reap)
+    .expect(and { s.refused, s.verdict == "failed", not(s.sent), not(s.unknown), s.closes == 0,
+                  not(g_prompt_begin(s)), not(g_write_turn(s)), safe })
+  run resume_mismatch_run = ask_resume.then(do_reply_invalid).then(do_decide)
+    .expect(and { s.refused, not(s.thread_bound), not(s.sent), not(s.unknown), safe })
+  run ephemeral_refused_run = init.then(do_spawn).then(do_sent_initialize).then(do_reply_ok)
+    .then(do_sent_initialized).then(do_sent_thread).then(do_reply_err).then(do_decide)
+    .expect(and { not(s.refused), s.verdict == "failed", not(s.unknown), safe })
+  // A failed initialize says nothing about the conversation.
+  run resume_init_error_run = init_as("resume").then(do_spawn).then(do_sent_initialize).then(do_reply_err)
+    .then(do_decide).expect(and { not(s.refused), s.verdict == "failed", not(s.unknown), safe })
+  // Lost before the answer: nobody refused, nothing of a prompt was sent.
+  run resume_lost_asking_run = ask_resume.then(do_eof).then(do_decide)
+    .expect(and { not(s.refused), not(s.sent), not(s.unknown), s.verdict == "failed", safe })
+  // Lost between the answer and the prompt.
+  run resume_lost_between_run = ask_resume.then(do_reply_ok).then(do_open_done).then(do_prompt_begin)
+    .then(do_eof).then(do_decide)
+    .expect(and { s.thread_bound, not(s.refused), not(s.sent), not(s.unknown), s.verdict == "failed", safe })
+  run resume_lost_sent_run = ask_resume.then(do_reply_ok).then(do_open_done).then(do_prompt_begin)
+    .then(do_write_turn_part).then(do_eof).then(do_decide)
+    .expect(and { not(s.refused), s.sent, s.unknown, safe })
+  // Refused after the prompt was sent: uncertain in a kept conversation.
+  run resume_rejected_run = ask_resume.then(do_reply_ok).then(do_open_done).then(do_prompt_begin)
+    .then(do_sent_turn).then(do_reply_err).then(do_decide)
+    .expect(and { s.rejected, not(s.refused), s.unknown, not(s.retryable), safe })
+  run resume_interrupt_run = ask_resume.then(do_reply_ok).then(do_open_done).then(do_prompt_begin)
+    .then(do_sent_turn).then(do_reply_ok).then(do_cancel).then(do_sent_interrupt).then(do_reply_ok)
+    .then(do_note_interrupted).then(do_decide)
+    .expect(and { s.verdict == "cancelled", s.interrupts == 1, not(s.unknown), safe })
+  run resume_cancel_asking_run = ask_resume.then(do_cancel).then(do_decide)
+    .expect(and { s.verdict == "cancelled", not(s.refused), not(s.sent), not(s.unknown), safe })
 }

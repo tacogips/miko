@@ -9,6 +9,8 @@ package codex
 // 4 turn/interrupt. At most one is pending, and it is armed only once its
 // whole line has been written.
 
+import "../agent"
+
 EARLY_MAX_DEFAULT :: 256
 
 // Steer serializes one optional follow-up alongside the original turn.
@@ -152,6 +154,8 @@ Effect :: enum u8 {
 Effects :: bit_set[Effect]
 
 Core :: struct {
+	mode: agent.Conversation_Mode,
+	refused: bool,
 	phase:                                              Phase,
 	pending, last_accept:                               u8,
 	initialized, thread_bound, turn_bound:              bool,
@@ -172,8 +176,8 @@ Core :: struct {
 	termed, group_killed, overrun:                      bool,
 }
 
-core_init :: proc(early_max: int = EARLY_MAX_DEFAULT) -> Core {
-	return Core{early_max = early_max}
+core_init :: proc(early_max: int = EARLY_MAX_DEFAULT, mode := agent.Conversation_Mode.Ephemeral) -> Core {
+	return Core{early_max = early_max, mode = mode}
 }
 
 op_name :: proc(op: Op) -> string {
@@ -299,7 +303,7 @@ core_step :: proc(c: ^Core, op: Op, in_: Input = {}) -> (enabled: bool, eff: Eff
 	switch op {
 	case .Init:
 		max_early := c.early_max
-		c^ = Core{early_max = max_early}
+		c^ = core_init(max_early, c.mode)
 		return true, {}
 
 	case .Spawn:
@@ -396,6 +400,9 @@ core_step :: proc(c: ^Core, op: Op, in_: Input = {}) -> (enabled: bool, eff: Eff
 		id := c.pending
 		c.pending = 0
 		c.last_accept = id
+		if id == 2 && c.mode != .Ephemeral && (in_.shape == .Error || !in_.valid) {
+			c.refused = true
+		}
 		if in_.shape == .Error {
 			switch id {
 			case 3:
@@ -570,7 +577,7 @@ core_step :: proc(c: ^Core, op: Op, in_: Input = {}) -> (enabled: bool, eff: Eff
 		case:
 			c.verdict = .Failed
 		}
-		definitive := c.rejected || c.terminal == .Completed || c.terminal == .Failed || c.terminal == .Interrupted
+		definitive := (c.rejected && c.mode == .Ephemeral) || c.terminal == .Completed || c.terminal == .Failed || c.terminal == .Interrupted
 		c.unknown = c.verdict != .Success && c.sent && !definitive
 		c.retryable = false
 		return true, {}
@@ -666,6 +673,12 @@ step_note :: proc(c: ^Core, in_: Input) -> (enabled: bool, eff: Effects) {
 
 // core_safe is the Odin counterpart of the Quint `safe` invariant.
 core_safe :: proc(c: ^Core) -> bool {
+	if c.refused && (c.mode == .Ephemeral || c.sent || c.prompted || c.handle_out || c.thread_bound || c.unknown || c.events != 0) {
+		return false
+	}
+	if c.done && c.mode != .Ephemeral && c.rejected && c.verdict != .Success && !c.unknown {
+		return false
+	}
 	if core_live(c) > 1 || core_live(c) < 0 || c.reaps + c.releases > c.spawns || c.spawns > 1 {
 		return false
 	}
@@ -725,4 +738,13 @@ steer_lost_result :: proc(write: Steer_Write) -> Steer_Result {
 	case .Partial, .Sent: return .Unknown
 	}
 	return .Unknown
+}
+
+mode_name :: proc(mode: agent.Conversation_Mode) -> string {
+	switch mode {
+	case .Ephemeral: return "ephemeral"
+	case .Create: return "create"
+	case .Resume: return "resume"
+	}
+	return ""
 }

@@ -47,7 +47,7 @@ shell = "bin/raven builds run -- sh -e -c"
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:formal", "verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input"]
+depends = ["verify:formal", "verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input", "test:conversations"]
 
 [tasks."test:consumer"]
 depends = ["build:raven"]
@@ -137,12 +137,12 @@ shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 work="$RAVEN_RUN_DIR"
-odin build codex/replay -vet -vet-packages:main -out:"$work/replay"
+odin build codex/replay -vet -vet-packages:main -o:none -out:"$work/replay"
 quint test codex/driver.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$work/{test}.itf.json"
 set -- "$work"/*_run.itf.json
-test "$#" -ge 24
+test "$#" -ge 41
 "$work/replay" "$@"
-for flag in --mutate-reaps --mutate-correlation; do
+for flag in --mutate-reaps --mutate-correlation --mutate-refused; do
   status=0
   "$work/replay" "$flag" "$@" > "$work/negative" 2>&1 || status=$?
   test "$status" -eq 1
@@ -400,3 +400,15 @@ run = "mise run test"
 description = "Every proof, model, invariant and replay that raven verify finds (raven verify --list names them)"
 depends = ["build:raven"]
 run = "bin/raven verify --jobs 2"
+
+[tasks."test:conversations"]
+description = "Offline creation, continuation, refusal, lost link and deletion of vendor conversations"
+depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = 'python3 -B tests/conversations/verify.py "$RAVEN_RUN_DIR"'
+
+[tasks."verify:conversation-controls"]
+description = "Injected faults that the conversation acceptance check must reject"
+depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = 'python3 -B tests/conversations/verify.py "$RAVEN_RUN_DIR" --controls'

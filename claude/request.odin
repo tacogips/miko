@@ -361,7 +361,7 @@ build_argv :: proc(h: ^Handle, model: string, a: mem.Allocator) -> (argv: [^]cst
 		return nil, make_error(.InvalidParams, 0, "medium effort requires the configured model")
 	}
 	conversation := Conversation_Options{h.conversation, string(h.resume_id)}
-	if !valid_conversation(conversation) {
+	if !agent.valid_conversation(conversation) {
 		return nil, make_error(.InvalidParams, 0, "invalid driver options")
 	}
 	layout := argv_layout(len(string(h.exe)), len(model), medium, h.access, conversation)

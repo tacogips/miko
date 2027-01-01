@@ -52,3 +52,15 @@ mise run test
 ```
 
 `mise run test:codex` builds the fixture in its private run directory and runs the native tests. `mise run verify:codex` runs the fixed traces and both mutation controls. Run `mise exec -- bin/raven verify codex` for the proof, models and sampled replay. Record the exit status and full log path for each command.
+
+## Kept conversations
+
+`mise run --jobs 2 test:conversations` exercises the public API with an offline
+peer that persists threads across processes. Unit tests check builder bytes,
+confirmation fields and baseline arithmetic. The consumer checks pre-prompt
+refusals, a lost response after exposure, interruption, steering and reaping.
+`mise run verify:conversation-controls` injects the negative controls.
+
+`bin/raven verify --jobs 2 codex` checks the bounded Ephemeral and kept-mode
+harnesses, simulates all three modes, replays the named runs through Odin and
+checks the Lean theorem on rejection of a kept prompt.

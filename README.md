@@ -65,7 +65,7 @@ The zero value `.Locked` is the earlier no-tools behaviour.
 | claude | unchanged | `plan` | `acceptEdits` | `bypassPermissions` |
 | codex | unchanged | `read-only` | `workspace-write` | `danger-full-access` |
 | cursor | unchanged | `--mode ask --sandbox enabled --trust` | refused | `--force --sandbox disabled --trust` |
-| acp (all profiles) | unchanged | refused | refused | permission requests allowed once |
+| acp (all profiles) | unchanged | refused | refused | bound-session requests may be allowed |
 | pi_rpc | `--no-tools` | `--tools find,grep,ls,read` | refused | all seven built-in tools |
 | httpturn | unchanged | refused | refused | refused |
 
@@ -148,6 +148,46 @@ if support.answer == .Yes {
 }
 ```
 
+## Vendor conversations
+
+Set `Options.conversation` to `{.Create, ""}` and save `result.vendor_session_id`.
+On the next turn pass `{.Resume, id}` with the new message. Keep one turn in
+flight per conversation. Claude and Codex share `agent.Conversation_Options`.
+Claude's existing type names still work.
+
+| Driver | Ephemeral | Create | Resume | What the vendor stores | End a conversation |
+|---|---|---|---|---|---|
+| Claude | `--no-session-persistence` | Omit that flag and return the session ID | `--resume ID`. A refusal can arrive after the prompt was written | Kept sessions under the child's `HOME` | CLI has no per-session operation. The host can remove its own session file |
+| Codex | Default `thread/start` with `ephemeral: true` | `thread/start` with `ephemeral: false`, returning the ID | `thread/resume` with turns excluded. The same limits as Create must be confirmed before the prompt | Kept threads under `CODEX_HOME` | `codex.end_conversation` with `.Archive` or `.Delete` |
+| ACP (Antigravity, Cursor, Kiro, OpenCode, Muse) | Private scratch home. Miko removes it and reports failures in `close_error` | `session/new` in the caller's `conversation_home` | `session/load` in the same home when the peer advertises `loadSession`. Historical output is discarded | Files written to the caller's `conversation_home` | ACP has no per-session operation. The host can remove its conversation home |
+| Cursor CLI | Stores a chat in every mode. An explicit Ephemeral request is refused | Run normally and require a reported chat ID | `--resume ID` and require the same reported ID. Refusal after launch is uncertain | Chats in `Options.home` | CLI has no documented per-chat deletion. The host can remove its own home |
+| Pi RPC | Private scratch home, removed after the turn | Refused | Refused | Scratch home is removed | No conversation to end |
+| HTTP (including Gemini) | Vendor storage policy applies | No conversation API | OpenAI only via `vendor_session_id` as `previous_response_id` | Vendor servers | No driver operation |
+
+Storage outside the supplied home, vendor servers and vendor logs are governed
+by the provider. The legacy ACP `vendor_session_id` and `session_reuse` pair
+requests `session/load` from a new empty private home. Kept ACP sessions can
+use `allow_once` and decline `allow_always`.
+
+With Codex, preserve `working_dir` and `CODEX_HOME` across calls. An empty
+`config.model` on Resume uses the thread's model. A `model_override` can
+change it for later turns. `system_prompt` is sent each turn when provided.
+Leave it empty on Resume if the conversation already contains it. Use
+`conversation_opened` to save the ID if the first turn fails after Create.
+A connection loss before the reply can leave an empty thread with an unknown
+ID. Resumed token counts require a baseline from that thread. The context
+window is available separately.
+
+A typed `conversation_refused` error means the conversation request failed
+before the prompt was written. A host can create a new conversation and
+supply its own history at that point. An `unknown_outcome` means the prompt
+may have arrived. Never automatically send it again. For Codex end operations,
+a lost reply after any request byte also yields `unknown_outcome`.
+
+Run `mise run --jobs 2 test:conversations` for the offline fixture suite.
+See the [conversation migration](docs/migration/miko-conversations.md) for wire
+confirmation, replay and the remaining live-provider questions.
+
 ## ACP driver
 
 The ACP driver supports the Cursor, Kiro, OpenCode and Muse ACP profiles, and
@@ -155,7 +195,7 @@ conditionally Antigravity (see below), through
 `agent.run_turn`. It implements newline-delimited JSON-RPC, session creation or
 authorized loading, prompt updates, and ACP v1 and v2 completion. At `.Locked`
 permission requests are denied; at `.DangerFullAccess` a request of the bound
-session is allowed once. `.ReadOnly` and `.WorkspaceWrite` are refused. Images
+session may be allowed once. `.ReadOnly` and `.WorkspaceWrite` are refused. Images
 require the capability in the initialize reply, before creating or loading a
 session. Schemas and interactive permissions are unsupported. Model selection
 requires the configured grant where applicable. The caller owns the driver options and their referenced

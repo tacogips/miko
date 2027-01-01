@@ -281,3 +281,32 @@ image_refusal_message :: proc(t: ^testing.T) {
 	testing.expect_value(t, agent.image_support(driver(nil), {}).answer, agent.Image_Answer.No)
 	testing.expect_value(t, validate_input({prompt = "hi", output_schema_json = "{}"}).message, "unsupported cursor prompt options")
 }
+
+@(test)
+conversation_mode_rows :: proc(t: ^testing.T) {
+	rows := [?]struct {
+		options: Maybe(agent.Conversation_Options),
+		legacy, resume: string,
+		explicit: bool,
+		kind: agent.Error_Kind,
+	}{
+		{nil, "legacy", "legacy", false, .None},
+		{agent.Conversation_Options{}, "", "", false, .UnsupportedCapability},
+		{agent.Conversation_Options{.Create, ""}, "", "", true, .None},
+		{agent.Conversation_Options{.Create, ""}, "legacy", "", false, .InvalidParams},
+		{agent.Conversation_Options{.Resume, "a.b"}, "", "a.b", true, .None},
+		{agent.Conversation_Options{.Resume, "a/b"}, "", "", false, .InvalidParams},
+		{agent.Conversation_Options{.Resume, ""}, "", "", false, .InvalidParams},
+		{agent.Conversation_Options{.Resume, "a.b"}, "legacy", "", false, .InvalidParams},
+	}
+	for row in rows {
+		o := good_options()
+		o.conversation = row.options
+		c := good_config(&o)
+		c.vendor_session_id = row.legacy
+		resolved, explicit, e := resolve_conversation(&o, c)
+		testing.expect_value(t, e.kind, row.kind)
+		testing.expect_value(t, explicit, row.explicit)
+		testing.expect_value(t, resolved.resume_id, row.resume)
+	}
+}

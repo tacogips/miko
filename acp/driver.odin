@@ -89,16 +89,27 @@ prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
  if len(root) > 1 && root[len(root) - 1] == '/' { root = root[:len(root) - 1] }
  if !process.abs_clean(root) || process.under(root, h.config.working_dir) || process.under(h.config.working_dir, root) { return {}, {kind = .InvalidParams, message = "invalid scratch root"} }
  template := fmt.aprintf("%s/acp-XXXXXX", root, allocator = h.alloc)
+ if template == "" { return {}, {kind = .OutOfMemory} }
  template_c, ok := process.to_cstr(template, h.alloc)
  if !ok { return {}, {kind = .OutOfMemory} }
  if posix.mkdtemp(([^]byte)(template_c)) == nil { return {}, {kind = .Transport, message = "private directory unavailable"} }
  private_dir := string(template_c)
- defer { _ = os.remove_all(private_dir) }
- home := fmt.aprintf("%s/home", private_dir, allocator = h.alloc)
+ defer {
+  if os.remove_all(private_dir) != nil && h.cleanup_error.kind == .None {
+   h.cleanup_error = {kind = .Transport, message = "ACP private directory removal failed"}
+  }
+ }
+ home := h.options.conversation_home
+ if h.options.conversation.mode == .Ephemeral {
+  home = fmt.aprintf("%s/home", private_dir, allocator = h.alloc)
+  if home == "" { return {}, {kind = .OutOfMemory} }
+  if os.make_directory(home) != nil { return {}, {kind = .Transport, message = "private home setup failed"} }
+ }
  if sink.protect != nil && !sink.protect(sink.ctx, home) { return {}, {kind = .OutOfMemory} }
  tmp := fmt.aprintf("%s/tmp", private_dir, allocator = h.alloc)
  tmpdir := fmt.aprintf("%s/tmpdir", private_dir, allocator = h.alloc)
- if os.make_directory(home) != nil || os.make_directory(tmp) != nil || os.make_directory(tmpdir) != nil { return {}, {kind = .Transport, message = "private directory setup failed"} }
+ if tmp == "" || tmpdir == "" { return {}, {kind = .OutOfMemory} }
+ if os.make_directory(tmp) != nil || os.make_directory(tmpdir) != nil { return {}, {kind = .Transport, message = "private directory setup failed"} }
  owner: Launch
  if e := launch(&owner, h.options, h.config, input, home, tmp, tmpdir, cancel, h.deadline, h.alloc); e.kind != .None { return {}, e }
  grace := h.options.grace_ms
@@ -107,21 +118,28 @@ prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
  if reap == 0 { reap = 2000 }
  grace = min(grace, u64(500))
  reap = min(reap, u64(2000))
- defer {
-  close_err := shutdown(&owner, {}, grace, reap)
-  record_cleanup_error(h, &err, close_err)
- }
  stream, alloc_err := new(Stream, h.alloc)
- if alloc_err != nil { return {}, {kind = .OutOfMemory} }
+ if alloc_err != nil {
+  primary := agent.Agent_Error{kind = .OutOfMemory}
+  record_cleanup_error(h, &primary, shutdown(&owner, {}, grace, reap))
+  return {}, primary
+ }
+ // lifetime: owner is local and remains live through exchange and shutdown.
  stream.owner = &owner
  if h.config.access != .Locked { stream.read_limit, stream.frame_limit = TOOL_STREAM_LIMIT, TOOL_FRAME_COUNT_LIMIT }
  result, err = exchange(stream, &h.state, h.config, h.options, blocks[:count], h.deadline, sink, cancel, h.alloc, ledger, input.images)
  if err.kind != .None {
   if h.state.required && !h.state.selected { _ = record_selection(&h.state, false) }
+  if stream.loading_history && !h.state.exposed && err.kind == .Protocol && stream_over_limit(stream) {
+   err = conversation_refusal(.Resume, err)
+  }
   err.unknown_outcome = unknown_outcome(h.state)
   _ = abort_prompt(&h.state)
  }
- return
+ cleanup := shutdown(&owner, {}, grace, reap)
+ record_cleanup_error(h, &err, cleanup)
+ if err.kind != .None { return {}, err }
+ return result, err
 }
 
 record_cleanup_error :: proc(h: ^Handle, turn_error: ^agent.Agent_Error, cleanup: agent.Agent_Error) {
