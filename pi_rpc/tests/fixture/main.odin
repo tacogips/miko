@@ -331,6 +331,7 @@ after_eof :: proc() {
 			_exit(0)
 		}
 		put_file("grandchild.pid", "wb", itoa(int(pid)))
+		put_file("ready", "wb", "")
 	}
 }
 
@@ -398,9 +399,6 @@ main :: proc() {
 		// cancel response) are read and logged before EOF ends the child.
 		signal(SIGTERM, rawptr(uintptr(SIG_IGN)))
 	}
-	if scenario == "silent" {
-		sleep(30)
-	}
 	for {
 		text, ok := read_line()
 		if !ok {
@@ -412,13 +410,21 @@ main :: proc() {
 		id := field(text, `"id":"`)
 		switch kind {
 		case "get_state":
+			if scenario == "silent" {
+				put_file("ready", "wb", "")
+				sleep(30)
+			}
 			if scenario == "state_fail" {
 				respond(id, "get_state", "{}", false)
 			} else {
 				respond(id, "get_state", "{}")
 			}
 			if scenario == "stall" {
-				// Stop reading so a large prompt stalls in the pipe.
+				// One byte proves delivery began. Leave the rest stuck in the pipe.
+				if read(0, &input[0], 1) != 1 {
+					_exit(93)
+				}
+				put_file("ready", "wb", "")
 				sleep(30)
 			}
 		case "set_model":

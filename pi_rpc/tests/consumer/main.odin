@@ -31,6 +31,36 @@ WNOHANG :: 1 // waitpid option: return at once when no child has changed state
 fixture, root, scratch: string
 counter: int
 
+// The driver takes one absolute deadline before encoding and launch.
+// In this single-threaded consumer only, pause its Darwin monotonic clock
+// until the peer reaches the operation under test. Bound a missing marker
+// so the driver can still time out and reap the child before we fail.
+gate: struct {
+	marker: cstring,
+	start, paused: u64,
+	ready: bool,
+}
+
+@(export, link_name = "clock_gettime_nsec_np")
+consumer_clock :: proc "c" (id: c.int) -> u64 {
+	ts: posix.timespec
+	if posix.clock_gettime(posix.Clock(id), &ts) != .OK {
+		return 0
+	}
+	now := u64(ts.tv_sec) * 1_000_000_000 + u64(ts.tv_nsec)
+	if id != 4 || gate.marker == nil { // CLOCK_MONOTONIC_RAW
+		return now
+	}
+	if gate.start == 0 {
+		gate.start = now
+	}
+	if !gate.ready {
+		gate.paused = min(now - gate.start, 10_000_000_000)
+		gate.ready = now - gate.start == gate.paused && posix.access(gate.marker, {}) == .OK
+	}
+	return now - gate.paused
+}
+
 expect :: proc(ok: bool, what: string, loc := #caller_location) {
 	if !ok {
 		fmt.eprintfln("FAIL %s (%v)", what, loc)
@@ -213,7 +243,15 @@ execute :: proc(c: Case) -> Result {
 	sink := a.Event_Sink{ctx = r.state, emit = on_event}
 	cancel := a.Cancel{ctx = r.state, requested = is_cancelled}
 	before := open_descriptors()
+	if c.scenario == "stall" || c.scenario == "silent" || c.scenario == "held_pipe" {
+		gate.marker = fmt.caprintf("%s/ready", r.dir)
+	}
 	r.out = a.run_turn(pi.driver(&opts), cfg, input, sink, cancel, alloc)
+	if gate.marker != nil {
+		expect(gate.ready, fmt.tprintf("%s fixture reached timeout point", c.scenario))
+		free(rawptr(gate.marker))
+		gate = {}
+	}
 	expect(open_descriptors() == before, "descriptors closed")
 	expect(no_children(), "children reaped")
 	r.text = string(r.state.text[:])
