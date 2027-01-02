@@ -194,6 +194,7 @@ execute :: proc(c: Case) -> Result {
 		c.edit_options(&opts)
 	}
 	cfg := a.default_config(.Cursor)
+	cfg.accept_unproven_limits = true
 	cfg.executable = opts.executable
 	cfg.working_dir = opts.working_dir
 	cfg.vendor_session_id = c.resume
@@ -266,6 +267,7 @@ BASE_ARGS :: "arg:7\n--print\narg:15\n--output-format\narg:11\nstream-json\n"
 expected_args :: proc(tail: ..string) -> string {
 	b := strings.builder_make()
 	strings.write_string(&b, BASE_ARGS)
+	for flag in ([?]string{"--mode", "ask", "--sandbox", "enabled"}) do strings.write_string(&b, arg(flag))
 	for t in tail {
 		strings.write_string(&b, arg(t))
 	}
@@ -334,7 +336,7 @@ main :: proc() {
 		expect(r.out.result.stop_reason == "end_turn", "stop reason")
 		expect(r.out.result.usage.present == {}, "no usage means unknown")
 		expect(joined(event_texts(r, .TextDelta)) == "hello  world", "fragmented text delta")
-		expect(len(event_texts(r, .Warning)) >= 1, "the tool activity warning was delivered")
+		expect(len(event_texts(r, .Warning)) == 0, "harmless stream does not warn")
 		expect(len(event_texts(r, .Usage)) == 0, "no Usage event without usage")
 		launched := launch_text(r)
 		expect(strings.has_prefix(launched, expected_args("--", "hello")), "argv in pinned order")
@@ -422,20 +424,23 @@ main :: proc() {
 	}
 
 	// Framing variants that must succeed.
-	for name in ([?]string{"crlf_coalesced", "no_lf_final", "eof_then_exit", "tool"}) {
+	for name in ([?]string{"crlf_coalesced", "no_lf_final", "eof_then_exit"}) {
 		r := execute({scenario = name})
 		ok_turn(r)
 		expect(r.out.result.result_text == "final answer", name)
 		if name == "crlf_coalesced" {
 			expect(joined(event_texts(r, .TextDelta)) == "ab", "ordered deltas across CRLF and blank lines")
 		}
-		if name == "tool" {
-			w := event_texts(r, .Warning)
-			expect(len(w) >= 1, "the tool activity warning was delivered")
-			for text in w {
-				expect(!strings.contains(text, "SENTINEL"), "tool payload is never forwarded")
-			}
-		}
+
+		finish(&r)
+	}
+
+	{
+		r := execute({scenario = "tool", edit = proc(c: ^a.Session_Config) { c.access = .ReadOnly }})
+		ok_turn(r)
+		w := event_texts(r, .Warning)
+		expect(len(w) >= 1, "the tool activity warning was delivered")
+		for text in w do expect(!strings.contains(text, "SENTINEL"), "tool payload is never forwarded")
 		finish(&r)
 	}
 
@@ -447,6 +452,8 @@ main :: proc() {
 	}
 	rows := [?]Row{
 		{"malformed", .Protocol, 0},
+		{"tool", .UnsupportedCapability, 0},
+		{"stream_tool", .UnsupportedCapability, 0},
 		{"unterminated", .Protocol, 0},
 		{"no_terminal", .Protocol, 0},
 		{"no_output", .Protocol, 0},
@@ -583,6 +590,7 @@ main :: proc() {
 		opts := cursor.Options{executable = fixture, working_dir = work, home = home, tmp_dir = tmp, timeout_ms = 8000}
 		d := cursor.driver(&opts)
 		cfg := a.default_config(.Cursor)
+		cfg.accept_unproven_limits = true
 		cfg.executable = fixture
 		cfg.working_dir = work
 		handle, err := d.open(d.ctx, cfg, {}, context.allocator)

@@ -50,6 +50,7 @@ Spawn_Hook :: #type proc(ctx: rawptr, pid: c.int)
 // turn scratch arena; close invalidates it. All child resources are released
 // before prompt returns, so close never has a live process to deal with.
 Handle :: struct {
+	accept_unproven: bool,
 	limits:        Limits,
 	exe, cwd:      cstring,
 	envp:          [^]cstring,
@@ -358,6 +359,7 @@ open_session :: proc(ctx: rawptr, config: agent.Session_Config, cancel: agent.Ca
 	h.effort = config.effort
 	h.system_prompt = sys
 	h.access = config.access
+	h.accept_unproven = config.accept_unproven_limits
 	return rawptr(h), agent.Agent_Error{}
 }
 

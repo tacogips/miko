@@ -235,6 +235,8 @@ codex_done :: proc(status: string) {
 }
 
 codex :: proc() {
+	cwd, cwd_err := os.get_working_directory(context.allocator)
+	if cwd_err != nil do _exit(95)
 	expect_line()
 	send(`{"id":1,"result":{}}`)
 	expect_line() // initialized
@@ -254,7 +256,7 @@ codex :: proc() {
 	if scenario == "echo_absent" {
 		send(`{"id":2,"result":{"thread":{"id":"thr-1"}}}`)
 	} else {
-		send(`{"id":2,"result":{"thread":{"id":"thr-1"},"sandbox":{"type":"`, echo, `"}}}`)
+		send(`{"id":2,"result":{"thread":{"id":"thr-1"},"approvalPolicy":"never","cwd":"`, cwd, `","sandbox":{"type":"`, echo, `"}}}`)
 	}
 	if _, ok := read_line(); !ok {
 		return
@@ -387,7 +389,11 @@ acp :: proc() {
 	}
 	switch scenario {
 	case "permission":
+		// Locked shuts down immediately after writing the cancellation. Keep
+		// the fixture alive long enough to record the bytes already sent.
+		previous := signal(SIGTERM, rawptr(uintptr(1)))
 		acp_permission("s1", OPTIONS)
+		_ = signal(SIGTERM, previous)
 	case "denial", "foreign":
 		acp_permission("other", OPTIONS)
 	case "no_options":

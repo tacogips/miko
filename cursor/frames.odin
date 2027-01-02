@@ -23,12 +23,16 @@ Record_Kind :: enum u8 {
 }
 
 Record :: struct {
+	activity: agent.Activity,
+	blocks: []wire.Json, // lifetime: this record's parse arena
+	cwd, permission: string,
+	has_cwd, has_permission: bool,
 	kind:        Record_Kind,
 	text:        string, // delta, snapshot or result text, a view into the parse arena
 	session:     string, // valid session_id, or "" when absent
 	is_blank:    bool, // Result: no nonblank text
 	usage:       agent.Usage,
-	// Tool records. Only a tool level reads these; a locked turn ignores them.
+	// Tool records. Only a tool level uses the ledger fields.
 	tool_valid:  bool, // call_id, subtype and one *ToolCall object are present
 	tool_done:   bool, // completed rather than started
 	tool_ok:     bool, // result.success is present
@@ -152,6 +156,26 @@ tool_fields :: proc(rec: ^Record, obj: wire.Json, subtype: string) {
 	rec.tool_valid = true
 }
 
+// The assistant snapshot may contain blocks even when a delta is present.
+assistant_activity :: proc(obj: wire.Json) -> (agent.Activity, []wire.Json, bool) {
+	msg, present := wire.json_get(obj, "message")
+	if !present do return .Harmless, nil, true
+	if msg.kind != .Object do return .Unknown, nil, false
+	content, found := wire.json_get(msg, "content")
+	if !found || content.kind == .String do return .Harmless, nil, true
+	if content.kind != .Array do return .Unknown, nil, false
+	activity := agent.Activity.Harmless
+	for block in content.items {
+		typ, has_type, ok := wire.json_string(block, "type")
+		if block.kind != .Object || !has_type || !ok do return .Unknown, nil, false
+		if typ != "text" && typ != "thinking" {
+			if _, _, id_ok := wire.json_string(block, "id"); !id_ok do return .Unknown, nil, false
+			activity = .Unknown
+		}
+	}
+	return activity, content.items, true
+}
+
 classify :: proc(line: string, a: mem.Allocator) -> (rec: Record, status: Parse_Status) {
 	if !utf8.valid_string(line) {
 		return {}, .Invalid
@@ -188,6 +212,11 @@ classify :: proc(line: string, a: mem.Allocator) -> (rec: Record, status: Parse_
 		return {}, .Invalid
 	}
 
+	if kind == "assistant" {
+		rec.activity, rec.blocks, valid = assistant_activity(obj)
+		if !valid do return {}, .Invalid
+	}
+
 	// Failure evidence first: it wins over any success text on the same record.
 	failed := has_kind && kind == "error"
 	if has_kind && kind == "result" && has_subtype && subtype != "success" {
@@ -209,7 +238,7 @@ classify :: proc(line: string, a: mem.Allocator) -> (rec: Record, status: Parse_
 
 	text: string
 	has_text: bool
-	if has_subtype && subtype == "delta" {
+	if has_subtype && subtype == "delta" && (!has_kind || kind == "text" || kind == "assistant" || kind == "thinking") {
 		text, has_text, valid = wire.json_string(obj, "text")
 		if !valid || !has_text {
 			return {}, .Invalid
@@ -263,12 +292,29 @@ classify :: proc(line: string, a: mem.Allocator) -> (rec: Record, status: Parse_
 				return {}, .Invalid
 			}
 		}
-		rec.kind = .Tool
+		rec.kind, rec.activity = .Tool, .Tool
 		tool_fields(&rec, obj, subtype)
 		return rec, .None
-	case "system", "user", "assistant", "thinking":
+	case "system":
+		if subtype == "init" {
+			rec.cwd, rec.has_cwd, valid = wire.json_string(obj, "cwd")
+			if !valid do return {}, .Invalid
+			rec.permission, rec.has_permission, valid = wire.json_string(obj, "permissionMode")
+			if !valid do return {}, .Invalid
+		} else if has_subtype {
+			rec.activity = .Unknown
+		}
+		rec.kind = .Inert
+		return rec, .None
+	case "user", "assistant", "thinking", "connection", "retry":
 		rec.kind = .Inert
 		return rec, .None
 	}
-	return {}, .Invalid
+	id, _, id_ok := wire.json_string(obj, "id")
+	if !id_ok do return {}, .Invalid
+	rec.activity, rec.tool_id = .Unknown, id
+	if id != "" {
+		rec.kind, rec.tool_valid, rec.tool_kind = .Tool, true, .Other
+	}
+	return rec, .None
 }

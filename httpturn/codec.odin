@@ -2,7 +2,7 @@ package httpturn
 
 // Per vendor frame codecs. Each parser turns one validated JSON frame into an
 // ordered list of items and never decides settlement. Content comes first, then
-// usage, then the terminal. Unknown event types are ignored. A recognized
+// usage, then the terminal. Unknown output items are tool evidence. A recognized
 // event with a malformed field, an unknown stop or a conflicting status is Bad.
 // Item text borrows the frame and expires when the frame callback returns.
 
@@ -17,6 +17,8 @@ Item_Kind :: enum u8 {
 	Terminal,
 	Trailer,
 	Provider_Error,
+	Tool,
+	Limits_Refused,
 	Bad,
 }
 
@@ -28,6 +30,7 @@ Item :: struct {
 }
 
 Parse_State :: struct {
+	web_search: bool,
 	usage:     agent.Usage, // merged so far, carried across frames
 	has_usage: bool,
 	id:        string, // set by the frame that carried one, borrowed from it
@@ -216,6 +219,8 @@ canonical_stop :: proc(vendor: agent.Vendor, raw: string) -> (string, bool) {
 			return "end_turn", true
 		case "incomplete":
 			return "max_tokens", true
+		case "tool_use", "tool_calls":
+			return STOP_TOOL_USE, true
 		}
 	case .Anthropic:
 		switch raw {
@@ -234,6 +239,8 @@ canonical_stop :: proc(vendor: agent.Vendor, raw: string) -> (string, bool) {
 			return "end_turn", true
 		case "MAX_TOKENS":
 			return "max_tokens", true
+		case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOOL_CALL":
+			return STOP_TOOL_USE, true
 		case "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII":
 			return "refusal", true
 		}
@@ -305,6 +312,20 @@ parse_frame :: proc(vendor: agent.Vendor, root: wire.Json, ps: ^Parse_State, ite
 }
 
 @(private = "file")
+openai_item :: proc(item: wire.Json, web: bool) -> Item_Kind {
+	typ, present, ok := str_at(item, "type")
+	if item.kind != .Object || !present || !ok do return .Bad
+	if typ == "message" || typ == "reasoning" || (typ == "web_search_call" && web) do return .Text
+	return .Tool
+}
+
+@(private = "file")
+tool_item :: proc(items: ^[dynamic]Item) -> bool {
+	if agent.activity_rule(.Locked, .Tool, false) == .Stop do return push(items, Item{kind = .Tool})
+	return true
+}
+
+@(private = "file")
 parse_openai :: proc(root: wire.Json, ps: ^Parse_State, items: ^[dynamic]Item) -> bool {
 	kind, _, kok := str_at(root, "type")
 	if !kok {
@@ -317,6 +338,30 @@ parse_openai :: proc(root: wire.Json, ps: ^Parse_State, items: ^[dynamic]Item) -
 		return bad(items)
 	} else if present {
 		ps.id, ps.id_set = id, true
+	}
+	if tools, present := path_get(root, "response", "tools"); present {
+		if tools.kind != .Array do return bad(items)
+		if len(tools.items) > 0 && !ps.web_search do return push(items, Item{kind = .Limits_Refused})
+	}
+	if kind == "response.output_item.added" || kind == "response.output_item.done" {
+		item, _ := path_get(root, "item")
+		activity := openai_item(item, ps.web_search)
+		if activity == .Bad do return bad(items)
+		if activity == .Tool do return tool_item(items)
+	}
+	if output, present := path_get(root, "response", "output"); present {
+		if output.kind != .Array do return bad(items)
+		for item in output.items {
+			activity := openai_item(item, ps.web_search)
+			if activity == .Bad do return bad(items)
+			if activity == .Tool do return tool_item(items)
+		}
+	}
+	if strings.has_prefix(kind, "response.function_call_arguments.") ||
+	   strings.has_prefix(kind, "response.mcp_call") || strings.has_prefix(kind, "response.image_generation_call.") ||
+	   strings.has_prefix(kind, "response.code_interpreter_call") ||
+	   (strings.has_prefix(kind, "response.web_search_call.") && !ps.web_search) {
+		return tool_item(items)
 	}
 	delta_kind := Item_Kind.Bad
 	if kind == "response.output_text.delta" {
@@ -342,12 +387,12 @@ parse_openai :: proc(root: wire.Json, ps: ^Parse_State, items: ^[dynamic]Item) -
 			return false
 		}
 	}
-	if kind == "response.completed" || kind == "response.incomplete" {
-		want := "completed" if kind == "response.completed" else "incomplete"
+	if kind == "response.completed" || kind == "response.incomplete" || kind == "response.tool_calls" || kind == "response.tool_use" {
+		want := kind[len("response."):]
 		status, present, ok := str_at(root, "response", "status")
-		if !ok || (present && status != want) {
-			return bad(items)
-		}
+		if !ok do return bad(items)
+		if present && (status == "tool_use" || status == "tool_calls") do return tool_item(items)
+		if present && status != want do return bad(items)
 		stop, _ := canonical_stop(.OpenAi, want)
 		return push(items, Item{kind = .Terminal, stop = stop})
 	}
@@ -367,6 +412,21 @@ parse_anthropic :: proc(root: wire.Json, ps: ^Parse_State, items: ^[dynamic]Item
 		return bad(items)
 	} else if present {
 		ps.id, ps.id_set = id, true
+	}
+	if kind == "content_block_start" {
+		typ, present, ok := str_at(root, "content_block", "type")
+		if !present || !ok do return bad(items)
+		switch typ {
+		case "text", "thinking", "redacted_thinking":
+		case "server_tool_use", "web_search_tool_result":
+			if !ps.web_search do return tool_item(items)
+			if typ == "server_tool_use" {
+				name, has_name, name_ok := str_at(root, "content_block", "name")
+				if !has_name || !name_ok do return bad(items)
+				if name != "web_search" do return tool_item(items)
+			}
+		case: return tool_item(items)
+		}
 	}
 	dtype, has_dtype, dok := str_at(root, "delta", "type")
 	if !dok {
@@ -388,7 +448,11 @@ parse_anthropic :: proc(root: wire.Json, ps: ^Parse_State, items: ^[dynamic]Item
 		if !push_text(items, .Thinking, s) {
 			return false
 		}
+	} else if has_dtype && dtype != "signature_delta" && dtype != "citations_delta" &&
+	        !(ps.web_search && dtype == "input_json_delta") {
+		return tool_item(items)
 	}
+
 	u, has_u := path_get(root, "usage")
 	if !has_u {
 		u, has_u = path_get(root, "message", "usage")
@@ -441,6 +505,10 @@ parse_gemini :: proc(root: wire.Json, ps: ^Parse_State, items: ^[dynamic]Item) -
 					if part.kind != .Object {
 						return bad(items)
 					}
+					for key in part.keys {
+						if key != "text" && key != "thought" && key != "thoughtSignature" do return tool_item(items)
+					}
+					if _, _, valid := str_at(part, "thoughtSignature"); !valid do return bad(items)
 					text, present, ok := str_at(part, "text")
 					if !ok {
 						return bad(items)
@@ -501,6 +569,21 @@ parse_openrouter :: proc(root: wire.Json, ps: ^Parse_State, items: ^[dynamic]Ite
 			c0 := choices.items[0]
 			if c0.kind != .Object {
 				return bad(items)
+			}
+			if delta, has_delta := path_get(c0, "delta"); has_delta {
+				if delta.kind != .Object do return bad(items)
+				for key in delta.keys {
+					switch key {
+					case "role", "content", "reasoning", "reasoning_details", "refusal", "annotations":
+					case "tool_calls":
+						calls, present := path_get(delta, key)
+						if present && calls.kind != .Array do return bad(items)
+						if len(calls.items) > 0 do return tool_item(items)
+					case:
+						value, present := path_get(delta, key)
+						if present && !(value.kind == .Array && len(value.items) == 0) do return tool_item(items)
+					}
+				}
 			}
 			content, has_content, ok1 := str_at(c0, "delta", "content")
 			reasoning, has_reasoning, ok2 := str_at(c0, "delta", "reasoning")

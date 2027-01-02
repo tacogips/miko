@@ -107,13 +107,14 @@ run :: proc(fixture, root, scenario: string, observe, send_prompt: bool) -> (rec
 	defer mem.dynamic_arena_destroy(&arena)
 	scratch := mem.dynamic_arena_allocator(&arena)
 
-	options := codex.Options{trusted_profile = true}
+	options := codex.Options{trusted_profile = scenario == "peer_startup"}
 	d := codex.driver(&options)
 	config := agent.default_config(.Codex)
 	config.executable = fixture
 	config.working_dir = cwd
 	env := [2]agent.Env_Entry{{"HOME", home}, {"CODEX_HOME", codex_home}}
 	config.env = env[:]
+	if !options.trusted_profile do config.access = .ReadOnly
 
 	handle, open_err := d.open(d.ctx, config, {}, scratch)
 	assert(open_err.kind == .None)

@@ -56,7 +56,7 @@ Check all additions before allocation. Reject oversize values without clipping.
 
 ## Exact request
 
-After argv[0] send `--print --output-format stream-json`, optional
+After argv[0] send `--print --output-format stream-json`, the access switches, optional
 `--resume ID`, optional `--model MODEL`, then `--` and one literal argument.
 Preserve prompt bytes, prefixing a supplied system prompt and two LF bytes.
 Close stdin immediately. Unlike the historical extra arguments and environment,
@@ -98,7 +98,7 @@ emission. Ignore unrelated metadata on recognized shapes.
 | --- | --- |
 | subtype delta with string text, including absent type | Emit TextDelta immediately. Never complete from deltas. |
 | type text | Emit ResponseSnapshot from string result or, if absent, text. Replace provisional text. |
-| type tool_call with call_id or fallback id and optional string subtype | Emit a fixed Warning for observed activity. Never forward payloads or authorize work. |
+| type tool_call with call_id or fallback id and optional string subtype | Stop at Locked. At a tool level count the activity and emit fixed warning text. |
 | type result with absent or success subtype and nonblank result or fallback text | Stage the authoritative snapshot and optional usage. Require exactly one terminal and no later record. |
 | type error, result with error subtype, is_error true or explicit non-null error | Failure takes precedence over success text. Never emit error contents. |
 
@@ -210,16 +210,18 @@ mise run --jobs 1 test:cursor ::: verify:packages ::: test:neutral ::: test:cons
 
 ## Access levels
 
-`.Locked` keeps the request above. `.ReadOnly` adds `--mode ask --sandbox
-enabled --trust` and `.DangerFullAccess` adds `--force --sandbox disabled
---trust` after `stream-json`. `.WorkspaceWrite` is refused: `--force` removes
-confinement even with the sandbox enabled, and without it print mode grants no
-edit. The `--mode ask` mapping and the tool result shape are unverified against
-a live CLI. At a tool level `tool_call` records need `call_id`, a `started` or
-`completed` subtype and exactly one `*ToolCall` object, and the limits are
-8 MiB per line, 64 MiB of stdout and 65536 records. The admission rules on
-tools above apply to `.Locked`.
+Locked and ReadOnly pass `--mode ask --sandbox enabled`. ReadOnly adds
+`--trust`. DangerFullAccess passes `--force --sandbox disabled --trust`.
+WorkspaceWrite is unavailable. A Locked or ReadOnly turn requires host
+acceptance because the CLI's init cannot attest confinement. If init names a
+different canonical working directory or an incompatible permission mode,
+the turn fails with `LIMITS_REFUSED`.
 
-A tool child may hold stdout open after the CLI exited. At a tool level an
-empty pipe observed after the leader exit ends the output; the residual group
-kill then removes the child. At `.Locked` the driver still waits for EOF.
+At Locked known tool calls, interaction requests and unfamiliar activity
+stop the turn. At a tool level a tool record carries a call ID, a started or
+completed subtype and a single tool object. The tool-level limits are 8 MiB
+per line, 64 MiB of stdout and 65536 records.
+
+At a tool level, an empty pipe after the leader exits ends output and the
+residual group kill removes the child. At Locked the driver waits for EOF
+on success and closes the group on failure.

@@ -2,6 +2,10 @@
 
 Base: `38d7e82` on `integration/miko-conversations`. Status: implemented in Odin. Live provider behavior remains open.
 
+The strict-limits slice narrows `conversation_refused` to a provider error
+reply. Local negotiation failures carry the public limit or model code.
+See [Miko strict limits](miko-codex-strict.md).
+
 * **[schema]** read in the schema of Codex 0.180.0 (`codexschema/` in the notes directory).
 * **[run]** checked offline while writing this design.
 * **[remembered]** known about a vendor program, not checked here. The chosen rule is safe if it is wrong.

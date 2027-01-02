@@ -157,6 +157,7 @@ acp :: proc() {
 		echo(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":`, `}}}`)
 	}
 	if mode == "permission" {
+		_ = libc.signal(libc.SIGTERM, (proc "c" (i32))(libc.SIG_IGN))
 		send(`{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s"}}`, "\n")
 		if !read_line("permission_reply") { return }
 	}

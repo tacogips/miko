@@ -62,6 +62,7 @@ ITG_ENV := [?]agent.Env_Entry{{"PATH", "/usr/bin:/bin"}}
 @(private = "file")
 itg_config :: proc(f: Fix) -> agent.Session_Config {
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = f.exe
 	cfg.working_dir = f.cwd
 	cfg.env = ITG_ENV[:]

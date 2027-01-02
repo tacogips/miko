@@ -125,6 +125,7 @@ options :: proc(vendor: agent.Vendor, base: string, s: ^Script) -> ht.Options {
 // configured returns a default session config with an explicit model selection.
 configured :: proc(vendor: agent.Vendor) -> agent.Session_Config {
 	cfg := agent.default_config(vendor)
+	cfg.accept_unproven_limits = cfg.vendor == .CursorApi
 	cfg.model = "model-a"
 	return cfg
 }
@@ -187,6 +188,7 @@ run_case :: proc(c: Case, step: int, cursor: ht.Cursor_Settings = {}) {
 	opts.cursor = cursor
 	d := ht.driver(&opts)
 	cfg := agent.default_config(c.vendor)
+	cfg.accept_unproven_limits = cfg.vendor == .CursorApi
 	cfg.model = c.model
 	cfg.system_prompt = c.system
 	cfg.vendor_session_id = c.resume
@@ -357,8 +359,8 @@ vendor_cases :: proc() {
 
 // --- tool stops -----------------------------------------------------------------------------
 
-// A tool stop is a non-completion: the text before it is kept, the stop reason
-// stays "tool_use", nothing is executed and ordinary stops still end the turn.
+// Emit two text deltas followed by one or two stop reasons. A tool stop
+// returns UnsupportedCapability and leaves the preceding text in the stream.
 tool_stop_response :: proc(vendor: agent.Vendor, raw, second: string) -> string {
 	#partial switch vendor {
 	case .Anthropic:
@@ -393,21 +395,21 @@ tool_stops :: proc() {
 		base, raw:  string,
 		second:     string,
 		want:       string,
-		fails:      bool,
+		kind:       agent.Error_Kind,
 	}
 	anthropic :: "https://api.anthropic.com/v1"
 	openrouter :: "https://openrouter.ai/api/v1"
 	stops := [?]Stop {
-		{.Anthropic, anthropic, "tool_use", "", "tool_use", false},
-		{.OpenRouter, openrouter, "tool_calls", "", "tool_use", false},
-		{.Anthropic, anthropic, "end_turn", "", "end_turn", false},
-		{.OpenRouter, openrouter, "stop", "", "end_turn", false},
-		{.Anthropic, anthropic, "pause_turn", "", "", true},
-		{.OpenRouter, openrouter, "function_call", "", "", true},
-		{.Anthropic, anthropic, "tool_use", "end_turn", "", true},
-		{.Anthropic, anthropic, "end_turn", "tool_use", "", true},
-		{.OpenRouter, openrouter, "tool_calls", "stop", "", true},
-		{.OpenRouter, openrouter, "stop", "tool_calls", "", true},
+		{.Anthropic, anthropic, "tool_use", "", "", .UnsupportedCapability},
+		{.OpenRouter, openrouter, "tool_calls", "", "", .UnsupportedCapability},
+		{.Anthropic, anthropic, "end_turn", "", "end_turn", .None},
+		{.OpenRouter, openrouter, "stop", "", "end_turn", .None},
+		{.Anthropic, anthropic, "pause_turn", "", "", .Protocol},
+		{.OpenRouter, openrouter, "function_call", "", "", .Protocol},
+		{.Anthropic, anthropic, "tool_use", "end_turn", "", .UnsupportedCapability},
+		{.Anthropic, anthropic, "end_turn", "tool_use", "", .UnsupportedCapability},
+		{.OpenRouter, openrouter, "tool_calls", "stop", "", .UnsupportedCapability},
+		{.OpenRouter, openrouter, "stop", "tool_calls", "", .UnsupportedCapability},
 	}
 	for st in stops {
 		response := tool_stop_response(st.vendor, st.raw, st.second)
@@ -429,14 +431,18 @@ tool_stops :: proc() {
 				agent.Cancel{requested = never_cancelled},
 				context.allocator,
 			)
-			label := fmt.tprintf("%v %s step %d", st.vendor, st.raw, step)
-			if st.fails {
-				check(out.err.kind == .Protocol, "%s: stop rejected with %v", label, out.err.kind)
+			label := fmt.tprintf("%v %q %q step %d", st.vendor, st.raw, st.second, step)
+			check(out.err.kind == st.kind, "%s: got %v, expected %v", label, out.err.kind, st.kind)
+			if st.kind != .None {
 				check(out.result.result_text == "", "%s: result text %q", label, out.result.result_text)
 			} else {
-				check(out.err.kind == .None, "%s: error %v", label, out.err.kind)
 				check(out.result.stop_reason == st.want, "%s: stop %q", label, out.result.stop_reason)
 				check(out.result.result_text == "Let me look", "%s: text %q", label, out.result.result_text)
+			}
+			if st.kind == .UnsupportedCapability {
+				check(out.err.code == 0 && out.err.unknown_outcome, "%s: code %d unknown %v", label, out.err.code, out.err.unknown_outcome)
+			}
+			if st.kind != .Protocol {
 				check(strings.to_string(rec.text) == "Let me look", "%s: streamed %q", label, strings.to_string(rec.text))
 				check(string(rec.order[:]) == "tt", "%s: order %q", label, string(rec.order[:]))
 			}

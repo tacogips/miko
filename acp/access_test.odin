@@ -7,7 +7,7 @@ import "../agent"
 @(test)
 only_full_access_is_admitted :: proc(t: ^testing.T) {
  o := Options{}
- c := agent.Session_Config{vendor = .CursorAcp, protocol_version = agent.AGENT_PROTOCOL_VERSION, executable = "/x/agent", working_dir = "/w"}
+ c := agent.Session_Config{accept_unproven_limits = true, vendor = .CursorAcp, protocol_version = agent.AGENT_PROTOCOL_VERSION, executable = "/x/agent", working_dir = "/w"}
  input := agent.Turn_Input{prompt = "p"}
  testing.expect_value(t, validate(&o, c, input).kind, agent.Error_Kind.None)
  c.access = .DangerFullAccess

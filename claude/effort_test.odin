@@ -19,6 +19,7 @@ BASE_ENV := [?]agent.Env_Entry{{"PATH", "/usr/bin:/bin"}}
 @(private = "file")
 base_config ::proc() -> agent.Session_Config {
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = EXE
 	cfg.working_dir = "/tmp"
 	cfg.env = BASE_ENV[:]

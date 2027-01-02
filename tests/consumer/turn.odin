@@ -4,6 +4,7 @@ import a "../../agent"
 
 check_turns :: proc() {
 	cfg := a.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	input := a.Turn_Input{prompt = "日本語の資料"}
 	finish := a.Script_Step{kind = .Finish, result = {result_text = "完了"}}
 	for uncertain in ([]bool{false, true}) {

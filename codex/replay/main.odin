@@ -28,10 +28,10 @@ mutate := Mutate{}
 NAMES :: [?]string{
 	"init", "spawn", "spawn_fail", "sent_initialize", "sent_initialized", "sent_thread", "open_done",
 	"prompt_begin", "write_turn_part", "sent_turn", "sent_interrupt",
-	"reply_ok", "reply_invalid", "reply_err", "reply_dup", "reply_future", "reply_str", "reply_both", "reply_noid",
-	"request_known_match", "request_known_other", "request_unknown",
+	"reply_ok", "reply_invalid", "reply_limits", "reply_err", "reply_dup", "reply_future", "reply_str", "reply_both", "reply_noid",
+	"request_tool", "request_known_match", "request_known_other", "request_unknown",
 	"note_display", "note_warn", "note_completed", "note_failed", "note_interrupted", "note_badstatus",
-	"note_tool", "note_fatal", "note_other", "note_foreign", "note_missing", "note_conflict",
+	"note_tool", "note_limit", "note_fatal", "note_other", "note_foreign", "note_missing", "note_conflict",
 	"drain_display", "drain_completed", "drain_foreign",
 	"cancel", "deadline", "fault", "eof", "term", "kill", "overrun", "exit_ok", "exit_bad",
 	"close_pipes", "reap", "release", "decide", "close",
@@ -58,12 +58,14 @@ input_for :: proc(c: ^codex.Core, name: string) -> (op: codex.Op, in_: codex.Inp
 	switch name {
 	case "reply_ok":             return .Reply, reply_input(.Result, .Int, pending, true), true
 	case "reply_invalid":        return .Reply, reply_input(.Result, .Int, pending, false), true
+	case "reply_limits":         return .Reply, codex.Input{id_kind = .Int, id = pending, shape = .Result, limits = true}, true
 	case "reply_err":            return .Reply, reply_input(.Error, .Int, pending, false), true
 	case "reply_dup":            return .Reply, reply_input(.Result, .Int, i64(c.last_accept), true), true
 	case "reply_future":         return .Reply, reply_input(.Result, .Int, pending + 1, true), true
 	case "reply_str":            return .Reply, reply_input(.Result, .Str, pending, true), true
 	case "reply_both":           return .Reply, reply_input(.Both, .Int, pending, true), true
 	case "reply_noid":           return .Reply, reply_input(.Result, .None, 0, true), true
+	case "request_tool":         return .Request, codex.Input{tool = true}, true
 	case "request_known_match":  return .Request, codex.Input{known = true, scope = .Match}, true
 	case "request_known_other":  return .Request, codex.Input{known = true, scope = .Foreign}, true
 	case "request_unknown":      return .Request, codex.Input{known = false, scope = .Match}, true
@@ -74,6 +76,7 @@ input_for :: proc(c: ^codex.Core, name: string) -> (op: codex.Op, in_: codex.Inp
 	case "note_interrupted":     return .Note, note_input(c, .Interrupted), true
 	case "note_badstatus":       return .Note, note_input(c, .Bad_Status), true
 	case "note_tool":            return .Note, note_input(c, .Tool), true
+	case "note_limit":           return .Note, note_input(c, .Limit), true
 	case "note_fatal":           return .Note, note_input(c, .Fatal), true
 	case "note_other":           return .Note, note_input(c, .Other), true
 	case "note_foreign":         return .Note, codex.Input{scope = .Foreign, note = .Display}, true
@@ -194,7 +197,7 @@ matches :: proc(c: ^codex.Core, row: q.Row) -> bool {
 		if !field_int(s, f.name, f.value, f.shift) { good = false }
 	}
 	flags := [?]Bool_Field{
-		{"refused", c.refused && !mutate.refused},
+		{"refused", c.refused && !mutate.refused}, {"limited", c.limited},
 		{"initialized", c.initialized}, {"thread_bound", c.thread_bound}, {"turn_bound", c.turn_bound},
 		{"handle_out", c.handle_out}, {"prompted", c.prompted}, {"sent", c.sent}, {"acked", c.acked},
 		{"rejected", c.rejected}, {"sealed", c.sealed}, {"cancelled", c.cancelled}, {"failed", c.failed},

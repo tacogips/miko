@@ -32,7 +32,7 @@ state_and_profile_test :: proc(t: ^testing.T) {
  testing.expect(t, supported_profile(.OpenCodeAcp))
  testing.expect(t, !supported_profile(.Codex))
  o: Options
- c := agent.Session_Config{vendor = .MuseAcp, executable = "/bin/muse", working_dir = "/work", model = "model"}
+ c := agent.Session_Config{accept_unproven_limits = true, vendor = .MuseAcp, executable = "/bin/muse", working_dir = "/work", model = "model"}
  testing.expect_value(t, validate(&o, c, {}).kind, agent.Error_Kind.UnsupportedCapability)
  o.model_grant = "model"
  testing.expect_value(t, validate(&o, c, {}).kind, agent.Error_Kind.None)
@@ -40,7 +40,7 @@ state_and_profile_test :: proc(t: ^testing.T) {
 
 @(test)
 shutdown_budgets_are_bounded :: proc(t: ^testing.T) {
- c := agent.Session_Config{vendor = .CursorAcp, executable = "/fixture", working_dir = "/work"}
+ c := agent.Session_Config{accept_unproven_limits = true, vendor = .CursorAcp, executable = "/fixture", working_dir = "/work"}
  o := Options{grace_ms = 60_000, reap_ms = 60_000}
  testing.expect_value(t, validate(&o, c, {}).kind, agent.Error_Kind.None)
  o.grace_ms = 60_001
@@ -85,7 +85,7 @@ profile_model_defaults :: proc(t: ^testing.T) {
  testing.expect(t, !default_model(.MuseAcp, "opencode"))
  testing.expect(t, !default_model(.CursorAcp, "muse"))
  o: Options
- c := agent.Session_Config{vendor = .OpenCodeAcp, executable = "/bin/opencode", working_dir = "/work", model = "muse"}
+ c := agent.Session_Config{accept_unproven_limits = true, vendor = .OpenCodeAcp, executable = "/bin/opencode", working_dir = "/work", model = "muse"}
  testing.expect_value(t, validate(&o, c, {}).kind, agent.Error_Kind.UnsupportedCapability)
  o.model_grant = "muse"
  testing.expect_value(t, validate(&o, c, {}).kind, agent.Error_Kind.None)

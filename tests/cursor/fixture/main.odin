@@ -234,7 +234,9 @@ main :: proc() {
 		send("\x80")
 		usleep(20000)
 		send("\xa8 world\"}\n")
-		line(`{"type":"tool_call","subtype":"started","call_id":"c1"}`)
+		if scenario == "stream_tool" {
+			line(`{"type":"tool_call","subtype":"started","call_id":"c1","tool_call":{"shellToolCall":{"args":{"text":"SENTINEL"}}}}`)
+		}
 		line(`{"type":"text","text":"partial"}`)
 		line(RESULT_OK)
 	}

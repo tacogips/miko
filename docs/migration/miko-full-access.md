@@ -3,6 +3,12 @@
 Base: `feda833` on `integration/miko-full-access`. Status: implemented and checked
 offline; see section 14 for deviations and section 13 for what stays open.
 
+The strict-limits slice supersedes the Locked behavior and unconfirmed-limit
+admission described below. An ACP permission request is cancelled and ends
+the turn. An HTTP tool stop returns `.UnsupportedCapability`. At Locked,
+Codex answers account refresh and attestation requests with an error and
+continues the turn. See [Miko strict limits](miko-codex-strict.md).
+
 Markers used below:
 
 * **[run]** checked by running something offline while writing this design.

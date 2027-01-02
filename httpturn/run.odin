@@ -18,6 +18,7 @@ Mode :: enum u8 {
 Finalize_Proc :: #type proc(r: ^Run) -> bool
 
 Run :: struct {
+	activity_error: agent.Agent_Error,
 	o:           ^Options,
 	clock:       Clock,
 	deadline_ms: u64,
@@ -184,6 +185,10 @@ apply_item :: proc(r: ^Run, it: Item) -> bool {
 			return emit_event(r, agent.Event{kind = .Usage, usage = it.usage})
 		}
 	case .Terminal:
+		if it.stop == STOP_TOOL_USE {
+			r.activity_error = {kind = .UnsupportedCapability, message = "HTTP tool activity is not available"}
+			return fail_frame(r)
+		}
 		v := step(r, .Terminal, true)
 		if v.stop {
 			return false
@@ -194,6 +199,12 @@ apply_item :: proc(r: ^Run, it: Item) -> bool {
 	case .Provider_Error:
 		step(r, .Provider_Error, true)
 		return false
+	case .Tool:
+		r.activity_error = {kind = .UnsupportedCapability, message = "HTTP tool activity is not available"}
+		return fail_frame(r)
+	case .Limits_Refused:
+		r.activity_error = agent.limits_error({.Tools}, {}, false)
+		return fail_frame(r)
 	case .Bad:
 		return fail_frame(r)
 	}
@@ -369,6 +380,11 @@ run_reject :: proc(r: ^Run) {
 // A fixed diagnostic per fault. Nothing from the provider or host appears.
 fault_error :: proc(r: ^Run) -> agent.Agent_Error {
 	s := r.s
+	if r.activity_error.kind != .None {
+		err := r.activity_error
+		err.unknown_outcome = s.unknown
+		return err
+	}
 	if r.oom {
 		return {kind = .OutOfMemory, unknown_outcome = s.unknown}
 	}

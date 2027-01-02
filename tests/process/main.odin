@@ -8,6 +8,7 @@ import c "../../claude"
 main :: proc() {
 	options := c.Options{timeout_ms=1500, grace_ms=150, reap_ms=1500}
 	cfg := a.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = os.args[1]
 	cfg.env = []a.Env_Entry{{"PATH","/usr/bin:/bin"}}
 	assert(len(os.args) == 10)

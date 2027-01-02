@@ -53,6 +53,9 @@ Tool_Event :: enum u8 {
 }
 
 Frame :: struct {
+	activity: agent.Activity,
+	message: wire.Json,     // lifetime: this frame's parse arena
+	messages: []wire.Json,  // lifetime: this frame's parse arena
 	kind:                       Frame_Kind,
 	id, command, text:          string, // response ID and command, delta text, dialog ID
 	has_id, success, ok:        bool,
@@ -78,7 +81,9 @@ Parse_Status :: enum u8 {
 // Known inert metadata: skipped, but every byte was already counted.
 inert_event :: proc(kind: string) -> bool {
 	switch kind {
-	case "agent_start", "turn_start", "turn_end", "message_start", "queue_update", "auto_compaction_start", "auto_compaction_end":
+	case "agent_start", "turn_start", "turn_end", "message_start", "queue_update", "auto_compaction_start", "auto_compaction_end",
+	     "compaction_start", "compaction_end", "session_info_changed", "thinking_level_changed", "entry_appended",
+	     "summarization_retry_scheduled", "summarization_retry_attempt_start", "summarization_retry_finished":
 		return true
 	}
 	return false
@@ -167,6 +172,28 @@ parse_usage :: proc(msg: wire.Json) -> (u: agent.Usage, ok: bool) {
 	return u, true
 }
 
+message_activity :: proc(msg: wire.Json, role: string) -> (agent.Activity, bool) {
+	activity := agent.Activity.Harmless
+	switch role {
+	case "system", "user", "assistant", "branchSummary", "compactionSummary":
+	case "toolResult", "bashExecution", "custom": activity = .Tool
+	case: activity = .Unknown
+	}
+	if content, found := wire.json_get(msg, "content"); found && content.kind != .String && content.kind != .Null {
+		if content.kind != .Array do return activity, role == "user"
+		for block in content.items {
+			typ, has_type, ok := wire.json_string(block, "type")
+			if block.kind != .Object || !has_type || !ok do return .Unknown, false
+			switch typ {
+			case "text", "image", "thinking":
+			case "toolCall": activity = .Tool
+			case: if activity == .Harmless do activity = .Unknown
+			}
+		}
+	}
+	return activity, true
+}
+
 // An assistant message: failure evidence or a successful snapshot. Other roles
 // are echoes and carry no evidence.
 classify_message :: proc(msg: wire.Json, success_kind: Frame_Kind) -> (f: Frame, st: Parse_Status) {
@@ -177,6 +204,9 @@ classify_message :: proc(msg: wire.Json, success_kind: Frame_Kind) -> (f: Frame,
 	if !ok_role || !has_role {
 		return {}, .Invalid
 	}
+	activity, activity_ok := message_activity(msg, role)
+	if !activity_ok do return {}, .Invalid
+	f.activity, f.message = activity, msg
 	if role != "assistant" {
 		f.kind = .Inert
 		return f, .None
@@ -278,8 +308,14 @@ classify_update :: proc(root: wire.Json) -> (f: Frame, st: Parse_Status) {
 		}
 	case strings.has_prefix(kind, "toolcall"):
 		f.kind = .Tool
-	case:
+	case kind == "start" || kind == "text_start" || kind == "text_end" ||
+	     kind == "thinking_start" || kind == "thinking_delta" || kind == "thinking_end" || kind == "done":
 		f.kind = .Inert
+	case:
+		f.kind, f.activity = .Inert, .Unknown
+		id, _, ok := wire.json_string(event, "id")
+		if !ok do return {}, .Invalid
+		f.tool_id, f.tool_valid, f.tool_event = id, id != "", .Start
 	}
 	return f, .None
 }
@@ -290,20 +326,20 @@ classify_end :: proc(root: wire.Json) -> (f: Frame, st: Parse_Status) {
 		return {}, .Invalid
 	}
 	last := -1
+	activity := agent.Activity.Harmless
 	for item, i in messages.items {
 		role, has_role, ok_role := wire.json_string(item, "role")
-		if item.kind != .Object || !ok_role {
-			return {}, .Invalid
-		}
-		if has_role && role == "assistant" {
-			last = i
-		}
+		if item.kind != .Object || !ok_role || !has_role do return {}, .Invalid
+		item_activity, valid := message_activity(item, role)
+		if !valid do return {}, .Invalid
+		if item_activity != .Harmless do activity = item_activity
+		if role == "assistant" do last = i
 	}
-	if last < 0 {
-		f.kind = .Agent_End
-		return f, .None
-	}
-	return classify_message(messages.items[last], .Agent_End)
+	f.kind, f.activity, f.messages = .Agent_End, activity, messages.items
+	if last < 0 do return f, .None
+	f, st = classify_message(messages.items[last], .Agent_End)
+	f.activity, f.message, f.messages = activity, {}, messages.items
+	return f, st
 }
 
 // Classify one frame. The returned strings borrow src and the arena a.
@@ -376,6 +412,11 @@ classify :: proc(src: string, a: mem.Allocator) -> (f: Frame, st: Parse_Status) 
 		f.kind = Frame_Kind.Inert if inert_method(method) else Frame_Kind.Dialog
 	case:
 		f.kind = Frame_Kind.Inert if inert_event(kind) else Frame_Kind.Unknown
+		if f.kind == .Unknown {
+			id, _, ok := wire.json_string(root, "id")
+			if !ok do return {}, .Invalid
+			f.tool_id, f.tool_event, f.tool_valid = id, .Start, id != ""
+		}
 	}
 	return f, .None
 }

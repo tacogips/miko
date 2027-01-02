@@ -255,6 +255,14 @@ outcome_error :: proc(h: ^Handle) -> agent.Agent_Error {
 		return make_error(.Protocol, h.fail_code, "protocol violation", unknown)
 	case .Rpc:
 		return make_error(.Codex, h.fail_code, "Codex reported an error", unknown)
+	case .Limits:
+		err := agent.model_error()
+		switch h.fail_code {
+		case LIMITS_REFUSED: err = agent.limits_error({.Tools}, {}, false)
+		case LIMITS_UNPROVEN: err = agent.limits_error({}, {.Tools}, false)
+		}
+		err.unknown_outcome = unknown
+		return err
 	case .Unsupported:
 		return make_error(.UnsupportedCapability, 0, "tool activity is not available", unknown)
 	case .Memory:
@@ -352,6 +360,7 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 		return agent.Turn_Result{}, agent.tool_ledger_error(&h.tools, outcome_error(h))
 	}
 	result.tools = h.tools.counts
+	result.unproven = h.unproven
 	result.stop_reason = "end_turn"
 	result.vendor_session_id = vendor_id
 	if h.have_usage {

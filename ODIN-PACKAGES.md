@@ -86,3 +86,10 @@ vendor confirmation and storage rules. The Codex end operation shares turn
 admission and process ownership and releases its private allocator before
 returning. `test:conversations` exercises the public APIs offline. The
 production package graph is unchanged.
+
+
+The shared activity rule and limit codes live in `agent/limits.odin` with
+the `Session_Config` acceptance option and `Turn_Result` limit set. Drivers
+own the vendor-specific item lists and reply validation. The rule adds no
+imports, memory ownership or process resources. `verify:strict-limits`
+exercises the public drivers with CLI fixtures and a scripted HTTP transport.

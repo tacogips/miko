@@ -123,6 +123,7 @@ agy_case :: proc(mode: string, version: u32, reuse := false) -> (cfg: a.Session_
  assert(os.make_directory(dir) == nil)
  assert(os.write_entire_file(fmt.aprintf("%s/agy.mode", dir), mode) == nil)
  cfg = a.default_config(.Antigravity)
+ cfg.accept_unproven_limits = true
  cfg.executable = os.args[1]
  cfg.working_dir = dir
  cfg.model = "agy-granted"
@@ -186,7 +187,7 @@ agy_tests :: proc() {
   {"wrong-load-id", .Protocol, false, true},
   {"early-reply", .Protocol, false, false},
   {"reject", .Protocol, true, false},
-  {"echo-model", .Protocol, true, false},
+  {"echo-model", .UnsupportedCapability, true, false},
   {"echo-session", .Protocol, true, false},
   {"wrong-ack-id", .Protocol, true, false},
   {"malformed-ack", .Protocol, true, false},
@@ -312,11 +313,11 @@ agy_tests :: proc() {
  }
  // Permission requests are denied noninteractively and reported.
  for version in ([]u32{1, 2}) {
-  cfg, dir := agy_case("permission", version)
+  cfg, _ := agy_case("permission", version)
   options := acp.Options{wire_version=version, turn_ms=3000, model_grant="agy-granted"}
   denied := 0
   out := a.run_turn(acp.driver(&options), cfg, {prompt="agy-hello"}, {ctx=&denied, emit=count_denied}, {}, context.allocator)
-  assert(out.err.kind == .None && out.result.result_text == "Hello" && denied == 1 && agy_marker(dir, "agy.prompted"))
+  assert(out.err.kind == .UnsupportedCapability && out.result.result_text == "" && denied == 1)
   a.free_outcome(&out, context.allocator)
  }
  // A one-shot handoff is delivered only after the selection was acknowledged.
@@ -348,6 +349,7 @@ tracked_turns :: proc(vendor: a.Vendor, version: u32, exe, cwd: string) {
  defer mem.tracking_allocator_destroy(&track)
  options := acp.Options{wire_version=version, turn_ms=3000}
  cfg := a.default_config(vendor)
+ cfg.accept_unproven_limits = true
  cfg.executable = exe
  cfg.working_dir = cwd
  prompt := "hello"
@@ -383,6 +385,7 @@ main :: proc() {
   for version in ([]u32{1, 2}) {
    options := acp.Options{wire_version=version, turn_ms=3000}
    cfg := a.default_config(vendor)
+   cfg.accept_unproven_limits = true
    cfg.executable = os.args[1]
    cfg.working_dir = os.args[2]
    prompt := "hello"
@@ -397,6 +400,7 @@ main :: proc() {
   for version in ([]u32{1, 2}) {
    opts := acp.Options{wire_version=version, turn_ms=3000}
    config := a.default_config(.OpenCodeAcp)
+   config.accept_unproven_limits = true
    config.executable = os.args[1]; config.working_dir = os.args[2]; config.model = model
    result := a.run_turn(acp.driver(&opts), config, {prompt="opencode-default"}, {}, {}, context.allocator)
    assert(result.err.kind == .None && result.result.result_text == "Hello")
@@ -406,6 +410,7 @@ main :: proc() {
  for peer in ([]string{"v1-only", "bad-version"}) {
   opts := acp.Options{wire_version=2, turn_ms=3000}
   config := a.default_config(.KiroAcp)
+  config.accept_unproven_limits = true
   config.executable = os.args[1]; config.working_dir = os.args[2]
   config.arguments = []string{"--agent", peer}
   fds := open_descriptors()
@@ -418,6 +423,7 @@ main :: proc() {
  for vendor in ([]a.Vendor{.CursorAcp, .KiroAcp, .OpenCodeAcp, .MuseAcp}) {
   options := acp.Options{wire_version=1, turn_ms=3000, model_grant="test-model"}
   cfg := a.default_config(vendor)
+  cfg.accept_unproven_limits = true
   cfg.executable = os.args[1]
   cfg.working_dir = os.args[2]
   cfg.model = "test-model"
@@ -431,6 +437,7 @@ main :: proc() {
  }
  reject_options := acp.Options{wire_version=1, turn_ms=3000, model_grant="rejected-model"}
  reject_cfg := a.default_config(.CursorAcp)
+ reject_cfg.accept_unproven_limits = true
  reject_cfg.executable = os.args[1]
  reject_cfg.working_dir = os.args[2]
  reject_cfg.model = "rejected-model"
@@ -441,6 +448,7 @@ main :: proc() {
  // redaction queue; leave time for the event limit to be the deciding boundary.
  options_v2 := acp.Options{wire_version=2, turn_ms=30000}
  cfg_v2 := a.default_config(.CursorAcp)
+ cfg_v2.accept_unproven_limits = true
  cfg_v2.executable = os.args[1]
  cfg_v2.working_dir = os.args[2]
  observer: Held_Observer
@@ -505,6 +513,7 @@ main :: proc() {
  assert(peer_denied.err.kind != .None && !peer_denied.err.unknown_outcome)
  a.free_outcome(&peer_denied, context.allocator)
  no_load_cfg := a.default_config(.KiroAcp)
+ no_load_cfg.accept_unproven_limits = true
  no_load_cfg.executable = os.args[1]
  no_load_cfg.working_dir = os.args[2]
  no_load_cfg.arguments = []string{"--agent", "no-load"}
@@ -540,6 +549,7 @@ main :: proc() {
  delete(overflow_text)
  options := acp.Options{wire_version=1, turn_ms=3000}
  cfg := a.default_config(.CursorAcp)
+ cfg.accept_unproven_limits = true
  cfg.executable = os.args[1]
  cfg.working_dir = os.args[2]
  oversized_model := make([]u8, 4097)
@@ -626,15 +636,22 @@ main :: proc() {
  a.free_outcome(&duplicate, context.allocator)
  combined_denied := 0
  combined := a.run_turn(acp.driver(&options), cfg, {prompt="permission-combined"}, {ctx=&combined_denied, emit=count_denied}, {}, context.allocator)
- assert(combined.err.kind == .None && combined.close_error.kind == .None && combined_denied == 1)
+ assert(combined.err.kind == .UnsupportedCapability && combined.close_error.kind == .None && combined_denied == 1)
  a.free_outcome(&combined, context.allocator)
  interleaved_denied := 0
  interleaved := a.run_turn(acp.driver(&options), cfg, {prompt="permission-interleaved"}, {ctx=&interleaved_denied, emit=count_denied}, {}, context.allocator)
- assert(interleaved.err.kind == .None && interleaved.close_error.kind == .None && interleaved.result.vendor_session_id == "fixture")
+ assert(interleaved.err.kind == .UnsupportedCapability && interleaved.close_error.kind == .None && interleaved.result.result_text == "")
  assert(interleaved_denied == 1)
  a.free_outcome(&interleaved, context.allocator)
  denied := 0
  calls := a.run_turn(acp.driver(&options), cfg, {prompt="peer-calls"}, {ctx=&denied, emit=count_denied}, {}, context.allocator)
+ assert(calls.err.kind == .UnsupportedCapability && calls.close_error.kind == .None && calls.result.result_text == "")
+ assert(denied == 1)
+ a.free_outcome(&calls, context.allocator)
+ tools_cfg := cfg
+ tools_cfg.access = .DangerFullAccess
+ denied = 0
+ calls = a.run_turn(acp.driver(&options), tools_cfg, {prompt="peer-calls"}, {ctx=&denied, emit=count_denied}, {}, context.allocator)
  assert(calls.err.kind == .None && calls.close_error.kind == .None && calls.result.result_text == "Hello")
  assert(denied == 1)
  a.free_outcome(&calls, context.allocator)

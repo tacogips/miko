@@ -217,6 +217,7 @@ env_run :: proc(e: ^Env, config: agent.Session_Config, input: agent.Turn_Input, 
 // A default configuration for the environment's vendor with a model selected.
 env_config :: proc(e: ^Env) -> agent.Session_Config {
 	c := agent.default_config(e.opts.vendor)
+	c.accept_unproven_limits = c.vendor == .CursorApi
 	c.model = "model-a"
 	return c
 }

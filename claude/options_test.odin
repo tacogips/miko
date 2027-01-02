@@ -71,6 +71,7 @@ longest_model_is_budgeted_exactly :: proc(t: ^testing.T) {
 		defer mem.dynamic_arena_destroy(&arena)
 		a := mem.dynamic_arena_allocator(&arena)
 		cfg := agent.default_config(.ClaudeCode)
+		cfg.accept_unproven_limits = true
 		cfg.executable = exe
 		cfg.working_dir = "/tmp"
 		cfg.env = []agent.Env_Entry{{"PATH", strings.repeat("a", max_value + over, context.temp_allocator)}}
@@ -120,6 +121,7 @@ open_rejects_unsupported_configuration :: proc(t: ^testing.T) {
 		defer mem.dynamic_arena_destroy(&arena)
 		a := mem.dynamic_arena_allocator(&arena)
 		cfg := agent.default_config(.ClaudeCode)
+		cfg.accept_unproven_limits = true
 		cfg.executable = "/usr/bin/true"
 		cfg.working_dir = "/tmp"
 		cfg.env = env
@@ -149,6 +151,7 @@ open_rejects_unsupported_configuration :: proc(t: ^testing.T) {
 		defer mem.dynamic_arena_destroy(&arena)
 		a := mem.dynamic_arena_allocator(&arena)
 		cfg := agent.default_config(.ClaudeCode)
+		cfg.accept_unproven_limits = true
 		cfg.executable = "/usr/bin/true"
 		cfg.working_dir = "/tmp"
 		cfg.env = tc.env
@@ -166,6 +169,7 @@ open_rejects_unsupported_configuration :: proc(t: ^testing.T) {
 	a := mem.dynamic_arena_allocator(&arena)
 	bad := Options{timeout_ms = 86_400_001}
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = "/usr/bin/true"
 	cfg.working_dir = "/tmp"
 	cfg.env = env
@@ -181,6 +185,7 @@ prompt_rejects_unsupported_input_before_spawn :: proc(t: ^testing.T) {
 	defer mem.dynamic_arena_destroy(&arena)
 	a := mem.dynamic_arena_allocator(&arena)
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = "/usr/bin/false" // would fail loudly if ever spawned
 	cfg.working_dir = "/tmp"
 	cfg.env = []agent.Env_Entry{{"PATH", "/usr/bin:/bin"}}
@@ -227,6 +232,7 @@ conversation_modes_validate_before_open :: proc(t: ^testing.T) {
 	testing.expect(t,valid_conversation_id(string(long[:256])))
 	testing.expect(t,!valid_conversation_id(string(long[:])))
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = "/usr/bin/true"
 	cfg.working_dir = "/tmp"
 	cfg.env = []agent.Env_Entry{{"PATH","/usr/bin:/bin"}}

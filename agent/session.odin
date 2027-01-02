@@ -561,6 +561,7 @@ turn_complete :: proc(t: ^Turn, result: Turn_Result) -> (ok: bool, err: Agent_Er
 		usage             = usage,
 		allow_empty_text  = result.allow_empty_text,
 		tools             = result.tools,
+		unproven          = result.unproven,
 	}
 	t.have_final = true
 	return true, {}

@@ -116,16 +116,18 @@ remaining live checks.
 ## Access levels
 
 `Session_Config.access` states what the agent may do. Miko never picks a level.
-The zero value `.Locked` is the earlier no-tools behaviour.
+The zero value `.Locked` permits only the driver's documented harmless activity.
+Reported tool activity or an unknown item stops the turn and the child is
+reaped before `agent.run_turn` returns.
 
 | Driver | Locked (zero) | ReadOnly | WorkspaceWrite | DangerFullAccess |
 |---|---|---|---|---|
-| claude | unchanged | `plan` | `acceptEdits` | `bypassPermissions` |
-| codex | unchanged | `read-only` | `workspace-write` | `danger-full-access` |
-| cursor | unchanged | `--mode ask --sandbox enabled --trust` | refused | `--force --sandbox disabled --trust` |
-| acp (all profiles) | unchanged | refused | refused | bound-session requests may be allowed |
-| pi_rpc | `--no-tools` | `--tools find,grep,ls,read` | refused | all seven built-in tools |
-| httpturn | unchanged | refused | refused | refused |
+| Claude | `--tools "" --permission-mode dontAsk` | `plan` | `acceptEdits` | `bypassPermissions` |
+| Codex | Read-only sandbox, disabled tool features | `read-only` | `workspace-write` | `danger-full-access` |
+| Cursor | `--mode ask --sandbox enabled` | `--mode ask --sandbox enabled --trust` | refused | `--force --sandbox disabled --trust` |
+| ACP (all profiles) | Cancel permission requests, then stop and reap | refused | refused | bound-session requests may be allowed |
+| Pi RPC | `--no-tools` | `--tools find,grep,ls,read` | refused | all seven built-in tools |
+| HTTP | Request omits tools unless the host grants supported web search | refused | refused | refused |
 
 "Refused" is `.UnsupportedCapability` before any process, socket or private
 directory exists.
@@ -134,13 +136,27 @@ directory exists.
 calling user**, with that user's files and credentials in reach. Use it only for
 work you would run yourself.
 
+* Set `Session_Config.accept_unproven_limits` when the host accepts limits the
+  provider cannot confirm. Cursor, ACP, Pi RPC and Cursor API need this at
+  Locked. Cursor and Pi RPC also need it at ReadOnly. Claude needs it at
+  Locked when the init record omits the requested fields.
+* `Turn_Result.unproven` names the accepted limits. Negotiated limit and model
+  failures use `.UnsupportedCapability` with `agent.LIMITS_REFUSED` (7001),
+  `agent.MODEL_REFUSED` (7002) or `agent.LIMITS_UNPROVEN` (7003).
+* For ordinary Codex programs at Locked, use the acceptance option. A host
+  that can vouch for a restricted executable may use `Options.trusted_profile`.
+  On ephemeral turns, `Options.require_limits` requires the same thread
+  reply checks as a kept conversation and expects an ephemeral thread.
 * For Codex leave `trusted_profile` false at a tool level. For Pi grant the
   tools in `Options.allowed_tools`.
-* Tool activity arrives as `.Warning` events with fixed text, counts in
-  `result.tools`. A turn that failed after a tool started is reported as
+* At tool levels, tool activity arrives as `.Warning` events with fixed text.
+  Unknown items that carry tool IDs count as `.Other` in `result.tools`. A turn that failed after a tool started is reported as
   unknown-outcome and is not retryable.
-* Web search, MCP, slash commands, Codex subagents and interactive permission
-  prompts stay off at every level. Codex and Cursor children get no `PATH`.
+* HTTP can use web search when the host grants it and the driver supports it.
+  OpenRouter can return web search citations in `annotations`. Tool stop
+  reasons end the turn with `.UnsupportedCapability`.
+  CLI restrictions cover tool switches and interactive permissions. Codex and
+  Cursor children get no `PATH`.
 * The Claude permission-mode echo, the Cursor switches and ACP permission
   behaviour are verified only against offline fixtures. A tool that leaves the
   process group (`setsid`) escapes the group kill.
@@ -236,8 +252,8 @@ A connection loss before the reply can leave an empty thread with an unknown
 ID. Resumed token counts require a baseline from that thread. The context
 window is available separately.
 
-A typed `conversation_refused` error means the conversation request failed
-before the prompt was written. A host can create a new conversation and
+A typed `conversation_refused` error means the provider answered the
+conversation request with an error before the prompt was written. A host can create a new conversation and
 supply its own history at that point. An `unknown_outcome` means the prompt
 may have arrived. Never automatically send it again. For Codex end operations,
 a lost reply after any request byte also yields `unknown_outcome`.
@@ -252,8 +268,9 @@ The ACP driver supports the Cursor, Kiro, OpenCode and Muse ACP profiles, and
 conditionally Antigravity (see below), through
 `agent.run_turn`. It implements newline-delimited JSON-RPC, session creation or
 authorized loading, prompt updates, and ACP v1 and v2 completion. At `.Locked`
-permission requests are denied; at `.DangerFullAccess` a request of the bound
-session may be allowed once. `.ReadOnly` and `.WorkspaceWrite` are refused. Images
+permission requests are cancelled, reported and stop the turn. Peer calls and
+unknown session updates also stop it, including when read with the final reply.
+At `.DangerFullAccess` a request of the bound session may be allowed once. `.ReadOnly` and `.WorkspaceWrite` are refused. Images
 require the capability in the initialize reply, before creating or loading a
 session. Schemas and interactive permissions are unsupported. Model selection
 requires the configured grant where applicable. The caller owns the driver options and their referenced
@@ -276,15 +293,15 @@ itself, and nothing is claimed beyond the offline fixtures:
   when the model is already current, and sends prompt bytes only after a
   correlated successful acknowledgement. A missing, unlisted, or merely
   "current" model fails with `UnsupportedCapability`; malformed, ambiguous,
-  contradictory or stale evidence fails with `Protocol`. Failure of selection
-  leaves the outcome known and sends zero prompt bytes.
+  or stale evidence fails with `Protocol`. An acknowledged different model
+  yields `MODEL_REFUSED`. Failure of selection sends zero prompt bytes.
 * Reasoning effort is **not implemented** for ACP profiles. Any non-`Unset`
   `effort` or `effort_override` is rejected with `UnsupportedCapability`
   (`ACP does not implement reasoning effort`); it is never faked, mapped or
   forwarded.
-* Permissions must be `.None` with `.NoTools`. At `.Locked` permission requests
-  are denied noninteractively and reported, and no tool is executed; at
-  `.DangerFullAccess` they are allowed once, as for the other ACP profiles.
+* Permissions must be `.None` with `.NoTools`. At `.Locked` a permission request
+  is cancelled and ends the turn. At `.DangerFullAccess` the driver may allow
+  the request once, as for the other ACP profiles.
 
 Model discovery through `agy` is not guaranteed by this repository's contracts
 or documentation. Whether an installed `agy` offers `session/set_model` is
@@ -322,7 +339,9 @@ result, err := agent.run_turn(driver, config, input, sink, cancel, allocator)
 ```
 
 - Protocol: LF-framed JSON commands to the Pi RPC child (`get_state`, optional
-  `set_model`, one `prompt`, `abort`), not ACP. Unknown events are rejected.
+  `set_model`, one `prompt`, `abort`). At Locked a tool or unknown event
+  stops the turn. Message snapshots and terminal transcripts are checked for
+  tool roles and blocks.
 - The prompt is sent once and never replayed. After its first byte is written the
   outcome is unknown until definitive evidence, so a failed or cancelled turn is
   reported as unknown-outcome and the caller must not resubmit it blindly.

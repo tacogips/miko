@@ -76,6 +76,9 @@ Session_Config :: struct {
 	session_reuse:                                                       bool,
 	retry:                                                               Retry_Policy,
 	access:                                                              Access_Level,
+	// The host knows that the provider cannot confirm every limit of access and accepts that.
+	// It says nothing about the program itself. Contradicted limits are still refused.
+	accept_unproven_limits: bool,
 }
 
 Image_Input :: struct {
@@ -109,6 +112,8 @@ Turn_Result :: struct {
 	usage:                                      Usage,
 	allow_empty_text:                           bool,
 	tools:                                      Tool_Counts,
+	// Limits nobody confirmed. The host accepted them.
+	unproven: Limits,
 }
 
 Error_Kind :: enum u8 {

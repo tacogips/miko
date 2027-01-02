@@ -27,6 +27,7 @@ check :: proc(split: int, flip: bool, separator: a.Event_Kind, exposed: ^int) ->
 	first, second := a.Event_Kind.TextDelta, a.Event_Kind.ThinkingDelta
 	if flip {first, second = second, first}
 	cfg := a.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.extra_env = []a.Env_Entry{{"TEST_VALUE", token}}
 	s := a.Script{steps=[]a.Script_Step{
 		{kind=.Emit, event={kind=first, text=token[:split]}},
@@ -64,6 +65,7 @@ main :: proc() {
 // Finish has no answer of its own, so the fallback must include every chunk.
 check_order :: proc() {
 	cfg := a.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.extra_env = []a.Env_Entry{{"TEST_VALUE", "sample-token"}}
 	s := a.Script{steps=[]a.Script_Step{
 		{kind=.Emit, event={kind=.ThinkingDelta,text="s"}},
@@ -88,6 +90,7 @@ check_order :: proc() {
 // Even a callback returning true cannot authorize delivery after that signal.
 check_late_cancel :: proc() {
 	cfg := a.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.extra_env = []a.Env_Entry{{"TEST_VALUE", "sample-token"}}
 	s := a.Script{steps=[]a.Script_Step{
 		{kind=.Emit, event={kind=.TextDelta,text="s"}},

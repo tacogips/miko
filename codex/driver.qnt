@@ -13,7 +13,7 @@
 //   mise exec -- quint run codex/driver.qnt --invariant=safe
 module driver {
   type State = {
-    mode: str, refused: bool,
+    mode: str, refused: bool, limited: bool,
     phase: str, terminal: str, verdict: str,
     pending: int, last_accept: int,
     initialized: bool, thread_bound: bool, turn_bound: bool,
@@ -31,7 +31,7 @@ module driver {
   }
 
   val init_state: State = {
-    mode: "ephemeral", refused: false,
+    mode: "ephemeral", refused: false, limited: false,
     phase: "Fresh", terminal: "none", verdict: "pending",
     pending: 0, last_accept: 0,
     initialized: false, thread_bound: false, turn_bound: false,
@@ -85,7 +85,7 @@ module driver {
   pure def accept(x: State, shape: str, valid: bool): State = {
     val x1 = { ...x, pending: 0, last_accept: x.pending }
     if (shape == "error") accept_error(x, x1)
-    else if (not(valid)) refuse(x, x1)
+    else if (not(valid)) fail_turn(x1)
     else if (x.pending == 1) { ...x1, phase: "Negotiated" }
     else if (x.pending == 2) { ...x1, thread_bound: true, phase: "Ready" }
     else if (x.pending == 3)
@@ -115,6 +115,7 @@ module driver {
     else if (nk == "interrupted") stop({ ...x, terminal: "interrupted", failed: true })
     else if (nk == "bad") stop({ ...x, terminal: "bad", failed: true })
     else if (nk == "tool") fail_turn({ ...x, tool_seen: true })
+    else if (nk == "limit") fail_turn({ ...x, limited: true })
     else fail_turn(x)
 
   pure def queue_note(x: State): State =
@@ -229,6 +230,11 @@ module driver {
 
   action do_reply_ok = all { s' = reply_step(s, "result", "int", true, true), op' = "reply_ok" }
   action do_reply_invalid = all { s' = reply_step(s, "result", "int", true, false), op' = "reply_invalid" }
+  action do_reply_limits = all {
+    s.pending == 2,
+    s' = fail_turn({ ...s, pending: 0, last_accept: 2, limited: true }),
+    op' = "reply_limits"
+  }
   action do_reply_err = all { s' = reply_step(s, "error", "int", true, false), op' = "reply_err" }
   action do_reply_dup = all { s' = reply_step(s, "result", "int", false, true), op' = "reply_dup" }
   action do_reply_future = all { s' = reply_step(s, "result", "int", false, true), op' = "reply_future" }
@@ -236,6 +242,11 @@ module driver {
   action do_reply_both = all { s' = reply_step(s, "both", "int", true, true), op' = "reply_both" }
   action do_reply_noid = all { s' = reply_step(s, "result", "none", false, true), op' = "reply_noid" }
 
+  action do_request_tool = all {
+    g_request(s), s.sent,
+    s' = fail_turn({ ...s, denials: s.denials + 1, tool_seen: true }),
+    op' = "request_tool"
+  }
   action do_request_known_match = all { g_request(s), s' = request_step(s, true, "Match"), op' = "request_known_match" }
   action do_request_known_other = all { g_request(s), s' = request_step(s, true, "Foreign"), op' = "request_known_other" }
   action do_request_unknown = all { g_request(s), s' = request_step(s, false, "Match"), op' = "request_unknown" }
@@ -247,6 +258,7 @@ module driver {
   action do_note_interrupted = all { g_note(s, false), s' = note_step(s, scope_for(s), "interrupted", false), op' = "note_interrupted" }
   action do_note_badstatus = all { g_note(s, false), s' = note_step(s, scope_for(s), "bad", false), op' = "note_badstatus" }
   action do_note_tool = all { g_note(s, false), s' = note_step(s, scope_for(s), "tool", false), op' = "note_tool" }
+  action do_note_limit = all { g_note(s, false), s' = note_step(s, scope_for(s), "limit", false), op' = "note_limit" }
   action do_note_fatal = all { g_note(s, false), s' = note_step(s, scope_for(s), "fatal", false), op' = "note_fatal" }
   action do_note_other = all { g_note(s, false), s' = note_step(s, scope_for(s), "other", false), op' = "note_other" }
   action do_note_foreign = all { g_note(s, false), s' = note_step(s, "Foreign", "display", false), op' = "note_foreign" }
@@ -278,11 +290,11 @@ module driver {
   action step = any {
     do_spawn, do_spawn_fail, do_sent_initialize, do_sent_initialized, do_sent_thread, do_open_done,
     do_prompt_begin, do_write_turn_part, do_sent_turn, do_sent_interrupt,
-    do_reply_ok, do_reply_invalid, do_reply_err, do_reply_dup, do_reply_future, do_reply_str,
+    do_reply_ok, do_reply_invalid, do_reply_limits, do_reply_err, do_reply_dup, do_reply_future, do_reply_str,
     do_reply_both, do_reply_noid,
-    do_request_known_match, do_request_known_other, do_request_unknown,
+    do_request_tool, do_request_known_match, do_request_known_other, do_request_unknown,
     do_note_display, do_note_warn, do_note_completed, do_note_failed, do_note_interrupted,
-    do_note_badstatus, do_note_tool, do_note_fatal, do_note_other, do_note_foreign, do_note_missing,
+    do_note_badstatus, do_note_tool, do_note_limit, do_note_fatal, do_note_other, do_note_foreign, do_note_missing,
     do_note_conflict, do_drain_display, do_drain_completed, do_drain_foreign,
     do_cancel, do_deadline, do_fault, do_eof, do_term, do_kill, do_overrun, do_exit_ok, do_exit_bad,
     do_close_pipes, do_reap, do_release, do_decide, do_close
@@ -310,6 +322,7 @@ module driver {
                not(s.tool_seen), not(s.failed) } },
     or { s.terminal != "completed", s.turn_bound },
     or { not(s.unknown), and { s.sent, s.verdict != "success" } },
+    or { not(s.limited), and { s.failed, s.verdict != "success", not(s.refused) } },
     s.mode.in(Set("ephemeral", "create", "resume")),
     or { not(s.refused), and { kept(s), not(s.sent), not(s.prompted), not(s.handle_out),
          not(s.thread_bound), not(s.unknown), s.events == 0, s.phase == "Stopped", s.verdict != "success" } },
@@ -502,7 +515,13 @@ module driver {
     .expect(and { s.refused, s.verdict == "failed", not(s.sent), not(s.unknown), s.closes == 0,
                   not(g_prompt_begin(s)), not(g_write_turn(s)), safe })
   run resume_mismatch_run = ask_resume.then(do_reply_invalid).then(do_decide)
-    .expect(and { s.refused, not(s.thread_bound), not(s.sent), not(s.unknown), safe })
+    .expect(and { not(s.refused), not(s.thread_bound), not(s.sent), not(s.unknown), safe })
+  run limits_refused_run = ask_resume.then(do_reply_limits).then(do_decide)
+    .expect(and { s.limited, not(s.refused), not(s.sent), s.verdict == "failed", safe })
+  run request_tool_run = open_prefix.then(do_request_tool).then(do_decide)
+    .expect(and { s.tool_seen, s.denials == 1, s.unknown, s.verdict == "failed", safe })
+  run reroute_run = open_prefix.then(do_reply_ok).then(do_note_limit).then(do_decide)
+    .expect(and { s.limited, s.unknown, s.verdict == "failed", safe })
   run ephemeral_refused_run = init.then(do_spawn).then(do_sent_initialize).then(do_reply_ok)
     .then(do_sent_initialized).then(do_sent_thread).then(do_reply_err).then(do_decide)
     .expect(and { not(s.refused), s.verdict == "failed", not(s.unknown), safe })

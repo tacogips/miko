@@ -26,6 +26,7 @@ dcase_init :: proc(d: ^DCase, frame_cap, turn_cap: u64) {
 	a := mem.dynamic_arena_allocator(&d.arena)
 	d.h.limits = Limits{1000, 100, 100, frame_cap, turn_cap}
 	r := new(Run, a)
+	d.h.accept_unproven = true
 	r.h = &d.h
 	r.scratch = a
 	r.sink = collector_sink(&d.col)

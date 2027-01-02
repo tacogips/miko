@@ -92,6 +92,7 @@ test_observe_repeated_and_silent_denials :: proc(t: ^testing.T) {
 	defer rig_close(&r)
 	h := r.h
 	to_active(h)
+	h.access = .ReadOnly
 	expect_observation(t, h, false, len("thr-1"))
 
 	// Unknown and foreign requests are counted without an event.

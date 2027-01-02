@@ -136,6 +136,7 @@ execute :: proc(name: Driver_Name, mode: string, input: agent.Turn_Input, settin
 	case .claude:
 		driver = claude.driver(&cl)
 		config = agent.default_config(.ClaudeCode)
+		config.accept_unproven_limits = true
 		config.env = env[:1]
 	case .codex:
 		driver = codex.driver(&co)
@@ -147,13 +148,16 @@ execute :: proc(name: Driver_Name, mode: string, input: agent.Turn_Input, settin
 	case .cursor:
 		driver = cursor.driver(&cu)
 		config = agent.default_config(.Cursor)
+		config.accept_unproven_limits = true
 	case .acp:
 		if mode == "v2_images" { ac.wire_version = 2 }
 		driver = acp.driver(&ac)
 		config = agent.default_config(.CursorAcp)
+		config.accept_unproven_limits = true
 	case .pi:
 		driver = pi_rpc.driver(&pi)
 		config = agent.default_config(.PiRpc)
+		config.accept_unproven_limits = true
 	}
 	config.working_dir = work
 	if name != .pi { config.executable = exe }
@@ -360,8 +364,7 @@ large_checks :: proc() {
 
 	for name in CLI_IMAGES {
 		count := 4 if name == .codex else len(images)
-		mode := "permission" if name == .acp else "normal"
-		r := execute(name, mode, {prompt = "hi", images = images[:count]})
+		r := execute(name, "normal", {prompt = "hi", images = images[:count]})
 		actual := prompt_bytes(r)
 		want := expected(name, "hi", images[:count])
 		fmt.printfln("%v: images=%d encoded=%d frame=%d peak=%d time_ms=%d", name, count, count*len(data), len(actual), r.peak, r.ms)
@@ -372,9 +375,15 @@ large_checks :: proc() {
 			expect(too_many.out.err.kind == .InvalidParams && too_many.out.attempts == 0 && launches(too_many) == "", "codex large")
 		}
 		if name == .acp {
-			expect(slurp(path(r.work, "/permission_reply")) == "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}\n", "acp permission")
-		}
-		if name == .acp {
+			permission := execute(name, "permission", {prompt = "hi", images = images[:count]})
+			prompt := prompt_bytes(permission)
+			pid, parsed := strconv.parse_int(slurp(path(permission.work, "/pid")))
+			expect(permission.out.err.kind == .UnsupportedCapability && permission.out.err.code == 0 &&
+				permission.out.err.unknown_outcome && permission.out.attempts == 1 &&
+				permission.out.result.result_text == "", "acp permission stop")
+			expect(len(prompt) == len(want) && sha256(prompt) == sha256(want), "acp permission prompt")
+			expect(slurp(path(permission.work, "/permission_reply")) == "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}\n", "acp permission reply")
+			expect(parsed && pid > 0 && kill(c.int(pid), 0) != 0, "acp permission process gone")
 			with_cancel := execute(name, "cancel_after", {prompt = "hi", images = images[:2]})
 			cancel := slurp(path(with_cancel.work, "/cancel_request"))
 			expect(with_cancel.out.err.kind == .Cancelled && with_cancel.out.err.unknown_outcome &&

@@ -47,7 +47,7 @@ shell = "bin/raven builds run -- sh -e -c"
 run = "sh tests/reference.sh"
 
 [tasks.test]
-depends = ["verify:formal", "verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input", "test:conversations", "test:connect"]
+depends = ["verify:formal", "verify:stop-traces", "verify:packages", "test:isolated", "test:neutral", "test:consumer", "verify:saturation", "test:agent", "test:process", "verify:turn", "verify:claude", "verify:codex", "test:codex", "test:acp", "test:pi-rpc", "test:cursor", "test:httpturn", "verify:full-access", "verify:custom-models", "verify:image-input", "test:conversations", "test:connect", "verify:strict-limits"]
 
 [tasks."test:consumer"]
 depends = ["build:raven"]
@@ -413,6 +413,19 @@ description = "Injected faults that the conversation acceptance check must rejec
 depends = ["build:raven"]
 shell = "bin/raven builds run -- sh -e -c"
 run = 'python3 -B tests/conversations/verify.py "$RAVEN_RUN_DIR" --controls'
+
+[tasks."verify:strict-limits"]
+description = "Verify the shared limit rule with offline fixtures for all providers"
+depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = 'python3 -B tests/strict_limits/verify.py "$RAVEN_RUN_DIR"'
+
+[tasks."verify:strict-limits-controls"]
+description = "Check that the strict limits fixtures reject injected faults"
+depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = 'python3 -B tests/strict_limits/verify.py "$RAVEN_RUN_DIR" --controls'
+
 
 [tasks."test:connect"]
 description = "Find, prepare, status, login and logout of local programs, with scripted programs only"

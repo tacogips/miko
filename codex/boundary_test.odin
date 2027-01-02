@@ -49,6 +49,7 @@ rig_open :: proc(r: ^Rig, limits_edit: proc(l: ^Limits) = nil) -> bool {
 	if limits_edit != nil {
 		limits_edit(&limits)
 	}
+	h.trusted_profile = true
 	if !init_handle(h, limits, a) {
 		return false
 	}
@@ -387,7 +388,8 @@ test_early_notices_are_replayed_once_in_order_after_binding :: proc(t: ^testing.
 	feed_line(h, DONE)
 	testing.expect_value(t, len(h.early), 4) // the other-thread notice is dropped at once
 	testing.expect_value(t, len(r.col.events), 0)
-	// A server request is answered immediately and never queued.
+	// A server request at ReadOnly is answered immediately and never queued.
+	h.access = .ReadOnly
 	feed_line(h, `{"id":3,"method":"item/commandExecution/requestApproval","params":{` + SCOPE + `}}`)
 	testing.expect_value(t, outbox_text(h), "{\"id\":3,\"result\":{\"decision\":\"denied\"}}\n")
 	testing.expect_value(t, len(r.col.events), 0)
@@ -502,6 +504,33 @@ test_tool_activity_fails_closed :: proc(t: ^testing.T) {
 	feed_line(r.h, `{"method":"item/started","params":{` + SCOPE + `,"item":{"type":"plan"}}}`)
 	feed_line(r.h, `{"method":"turn/started","params":{"threadId":"thr-1","turn":{"id":"turn-1"}}}`)
 	testing.expect_value(t, r.h.core.phase, Phase.Active)
+}
+
+@(test)
+test_locked_peer_requests_only_allow_harmless_error_replies :: proc(t: ^testing.T) {
+	for req in ([?]struct {method: string, harmless: bool}{
+		{"account/chatgptAuthTokens/refresh", true},
+		{"attestation/generate", true},
+		{"account/futureThing", false},
+		{"some/unknown/request", false},
+	}) {
+		r: Rig
+		if !testing.expect(t, rig_open(&r)) do return
+		defer rig_close(&r)
+		r.h.access = .Locked
+		to_active(r.h)
+		before := r.h.outbox.n
+		line := strings.concatenate({`{"id":9,"method":"`, req.method, `","params":{}}`}, context.temp_allocator)
+		feed_line(r.h, line)
+		if req.harmless {
+			testing.expect_value(t, r.h.core.phase, Phase.Active)
+			testing.expect_value(t, outbox_text(r.h)[before:], `{"id":9,"error":{"code":-32601,"message":"method not supported"}}` + "\n")
+		} else {
+			testing.expect_value(t, r.h.core.phase, Phase.Stopped)
+			testing.expect_value(t, r.h.core.reason, Reason.Unsupported)
+			testing.expect_value(t, r.h.outbox.n, before)
+		}
+	}
 }
 
 // --- stream mapping ------------------------------------------------------------------------------------
@@ -619,6 +648,7 @@ test_every_known_request_is_denied_deterministically :: proc(t: ^testing.T) {
 	defer rig_close(&r)
 	h := r.h
 	to_active(h)
+	h.access = .ReadOnly
 	Case :: struct {
 		method, id, want: string,
 	}
@@ -842,6 +872,7 @@ test_denial_is_not_displayed_when_its_reply_cannot_be_queued :: proc(t: ^testing
 	defer rig_close(&r)
 	to_active(r.h)
 	// Unsent bytes already beyond the bound: the reply cannot be queued.
+	r.h.access = .ReadOnly
 	testing.expect(t, wb_put(&r.h.outbox, strings.repeat("z", 1_048_576 + 1024, context.temp_allocator)))
 	feed_line(r.h, `{"id":9,"method":"item/commandExecution/requestApproval","params":{"threadId":"thr-1","turnId":"turn-1"}}`)
 	testing.expect_value(t, r.h.core.phase, Phase.Stopped)
@@ -1276,7 +1307,7 @@ test_thread_start_encoding :: proc(t: ^testing.T) {
 	testing.expect(t, build_thread_start(&b, "/w", ""))
 	got := wb_string(&b)
 	testing.expect(t, strings.has_prefix(got, `{"id":2,"method":"thread/start","params":{"ephemeral":true,"cwd":"/w","sandbox":"read-only","approvalPolicy":"never","config":{"web_search":"disabled","mcp_servers":{}`))
-	testing.expect(t, strings.has_suffix(got, "false}}}}\n"))
+	testing.expect(t, strings.has_suffix(got, `"view_image":false,"image_generation":false,"sleep_tool":false,"hooks":false}}}}` + "\n"))
 	wb_clear(&b)
 	testing.expect(t, build_thread_start(&b, "/w", "gpt-x"))
 	testing.expect(t, strings.has_suffix(wb_string(&b), "false}},\"model\":\"gpt-x\"}}\n"))
@@ -1339,4 +1370,38 @@ image_request_reserve_fails_closed :: proc(t: ^testing.T) {
 	testing.expect(t, fits && wb_reserve(&b, count) && build_turn_start(&b, "s", "", "", .Unset, input))
 	testing.expect_value(t, count, b.n)
 	testing.expect_value(t, wb_string(&b), `{"id":3,"method":"turn/start","params":{"threadId":"s","input":[{"type":"text","text":"hi"},{"type":"image","url":"data:image/png;base64,QUJD"}]}}` + "\n")
+}
+
+@(test)
+locked_items_stop_even_if_unknown :: proc(t: ^testing.T) {
+	for typ in ([?]string{"imageView", "futureThing"}) {
+		r: Rig
+		testing.expect(t, rig_open(&r))
+		defer rig_close(&r)
+		to_active(r.h)
+		feed_line(r.h, strings.concatenate({`{"method":"item/started","params":{`, SCOPE, `,"item":{"type":"`, typ, `","id":"x"}}}`}, context.temp_allocator))
+		feed_line(r.h, DONE)
+		step(r.h, .Decide)
+		e := outcome_error(r.h)
+		testing.expect(t, e.kind == .UnsupportedCapability && e.code == 0 && e.unknown_outcome)
+		testing.expect_value(t, r.h.core.phase, Phase.Stopped)
+	}
+}
+
+@(test)
+locked_request_stops_after_partial_turn_write :: proc(t: ^testing.T) {
+	r: Rig
+	testing.expect(t, rig_open(&r))
+	defer rig_close(&r)
+	h := r.h
+	to_thread(h)
+	step(h, .Open_Done)
+	step(h, .Prompt_Begin)
+	step(h, .Write_Turn_Part)
+	feed_line(h, `{"id":9,"method":"item/fileChange/requestApproval","params":{"threadId":"foreign"}}`)
+	testing.expect(t, h.core.tool_seen && h.core.denials == 1)
+	testing.expect_value(t, outbox_text(h), "")
+	testing.expect_value(t, len(r.col.events), 0)
+	step(h, .Decide)
+	testing.expect_value(t, outcome_error(h).kind, agent.Error_Kind.UnsupportedCapability)
 }

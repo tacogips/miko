@@ -130,15 +130,13 @@ prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
  result, err = exchange(stream, &h.state, h.config, h.options, blocks[:count], h.deadline, sink, cancel, h.alloc, ledger, input.images)
  if err.kind != .None {
   if h.state.required && !h.state.selected { _ = record_selection(&h.state, false) }
-  if stream.loading_history && !h.state.exposed && err.kind == .Protocol && stream_over_limit(stream) {
-   err = conversation_refusal(.Resume, err)
-  }
   err.unknown_outcome = unknown_outcome(h.state)
   _ = abort_prompt(&h.state)
  }
  cleanup := shutdown(&owner, {}, grace, reap)
  record_cleanup_error(h, &err, cleanup)
  if err.kind != .None { return {}, err }
+ if h.config.access == .Locked { result.unproven = {.Tools} }
  return result, err
 }
 

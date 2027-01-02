@@ -26,7 +26,7 @@ conversation_home_and_legacy_options :: proc(t: ^testing.T) {
 	}
 	for row in rows {
 		o := Options{conversation = row.conversation, conversation_home = row.home}
-		c := agent.Session_Config{vendor = .CursorAcp, executable = "/bin/fixture", working_dir = "/project/work",
+		c := agent.Session_Config{accept_unproven_limits = true, vendor = .CursorAcp, executable = "/bin/fixture", working_dir = "/project/work",
 		                          vendor_session_id = row.legacy, session_reuse = row.reuse}
 		e := validate(&o, c, {})
 		testing.expectf(t, (e.kind == .None) == row.valid, "%v: %v", row, e)

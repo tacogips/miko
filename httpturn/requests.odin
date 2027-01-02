@@ -74,6 +74,9 @@ validate_config :: proc(o: ^Options, config: agent.Session_Config) -> agent.Agen
 	if len(config.vendor_session_id) > SESSION_ID_LIMIT || !valid_utf8(config.vendor_session_id) {
 		return invalid("session identifier is not acceptable")
 	}
+	if o.vendor == .CursorApi {
+		return agent.limits_error({}, {.Tools}, config.accept_unproven_limits)
+	}
 	return {}
 }
 

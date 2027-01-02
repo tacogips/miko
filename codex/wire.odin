@@ -190,12 +190,11 @@ ID_TURN :: 3
 ID_INTERRUPT :: 4
 
 // The restricted thread configuration. It disables every tool surface this
-// driver can name. A real executable must additionally be an assured
-// restricted profile (Options.trusted_profile); no RPC capability exists that
-// proves it, and this fixed text is only what the offline fixture asserts.
+// driver can name. The protocol does not confirm that tools are disabled.
 THREAD_CONFIG :: `{"web_search":"disabled","mcp_servers":{},"include_apply_patch_tool":false,` +
 	`"features":{"shell_tool":false,"unified_exec":false,"apply_patch_freeform":false,` +
-	`"web_search_request":false,"apps":false,"collab":false,"dynamic_tools":false}}`
+	`"web_search_request":false,"apps":false,"collab":false,"multi_agent":false,"dynamic_tools":false,` +
+	`"view_image":false,"image_generation":false,"sleep_tool":false,"hooks":false}}`
 
 // The thread configuration of a tool level. The tool features of THREAD_CONFIG
 // stay on; web search, MCP, apps and subagents stay off, because a subagent

@@ -63,6 +63,7 @@ Reason :: enum u8 {
 	Unsupported,
 	Internal,
 	Memory,
+	Limits,
 }
 
 // Scope is the result of comparing a notice's identities with the bound ones.
@@ -84,6 +85,7 @@ Note_Kind :: enum u8 {
 	Tool,
 	Fatal,
 	Other,
+	Limit,
 }
 
 Id_Kind :: enum u8 {
@@ -135,6 +137,7 @@ Input :: struct {
 	id_kind:    Id_Kind,
 	id:         i64,
 	shape:      Shape,
+	limits, tool: bool,
 	valid:      bool, // the decoded result passed its semantic checks
 	scope:      Scope,
 	note:       Note_Kind,
@@ -155,7 +158,7 @@ Effects :: bit_set[Effect]
 
 Core :: struct {
 	mode: agent.Conversation_Mode,
-	refused: bool,
+	refused, limited: bool,
 	phase:                                              Phase,
 	pending, last_accept:                               u8,
 	initialized, thread_bound, turn_bound:              bool,
@@ -400,7 +403,7 @@ core_step :: proc(c: ^Core, op: Op, in_: Input = {}) -> (enabled: bool, eff: Eff
 		id := c.pending
 		c.pending = 0
 		c.last_accept = id
-		if id == 2 && c.mode != .Ephemeral && (in_.shape == .Error || !in_.valid) {
+		if id == 2 && c.mode != .Ephemeral && in_.shape == .Error {
 			c.refused = true
 		}
 		if in_.shape == .Error {
@@ -416,7 +419,12 @@ core_step :: proc(c: ^Core, op: Op, in_: Input = {}) -> (enabled: bool, eff: Eff
 			return true, {}
 		}
 		if !in_.valid {
-			fail(c, .Protocol)
+			if id == 2 && in_.limits {
+				c.limited = true
+				fail(c, .Limits)
+			} else {
+				fail(c, .Protocol)
+			}
 			return true, {}
 		}
 		switch id {
@@ -444,6 +452,11 @@ core_step :: proc(c: ^Core, op: Op, in_: Input = {}) -> (enabled: bool, eff: Eff
 			return false, {}
 		}
 		c.denials += 1
+		if in_.tool && c.sent {
+			c.tool_seen = true
+			fail(c, .Unsupported)
+			return true, {}
+		}
 		eff += {.Respond}
 		if in_.known && in_.scope == .Match && core_may_emit(c) {
 			c.events += 1
@@ -665,6 +678,9 @@ step_note :: proc(c: ^Core, in_: Input) -> (enabled: bool, eff: Effects) {
 			fail(c, .Unsupported)
 		case .Fatal:
 			fail(c, .Rpc)
+		case .Limit:
+			c.limited = true
+			fail(c, .Limits)
 		}
 		return true, eff
 	}
@@ -673,6 +689,9 @@ step_note :: proc(c: ^Core, in_: Input) -> (enabled: bool, eff: Effects) {
 
 // core_safe is the Odin counterpart of the Quint `safe` invariant.
 core_safe :: proc(c: ^Core) -> bool {
+	if c.limited && (!c.failed || c.verdict == .Success || c.refused) {
+		return false
+	}
 	if c.refused && (c.mode == .Ephemeral || c.sent || c.prompted || c.handle_out || c.thread_bound || c.unknown || c.events != 0) {
 		return false
 	}

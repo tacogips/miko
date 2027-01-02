@@ -31,8 +31,8 @@ Options :: struct {
 	// trusted_profile is the embedding caller's assurance that the supplied
 	// executable is a build or profile that disables shell and command
 	// execution, patching, network tools, web search, MCP, apps, subagents and
-	// dynamic tools. Nothing in the protocol can prove this. Without it open
-	// fails with .UnsupportedCapability before any launch.
+	// dynamic tools. An ordinary program is not one: use
+	// Session_Config.accept_unproven_limits.
 	trusted_profile:   bool,
 	startup_ms:        u64, // all of open (default 10000)
 	turn_ms:           u64, // one prompt (default 120000)
@@ -50,7 +50,12 @@ Options :: struct {
 	// Create only. id is borrowed for the call.
 	conversation_opened: proc(ctx: rawptr, id: string),
 	conversation_ctx: rawptr, // lifetime: owned by the caller until close
+	require_limits: bool, // validate an ephemeral reply as strictly as a kept reply
 }
+
+LIMITS_REFUSED :: agent.LIMITS_REFUSED
+MODEL_REFUSED :: agent.MODEL_REFUSED
+LIMITS_UNPROVEN :: agent.LIMITS_UNPROVEN
 
 Limits :: struct {
 	startup_ms, turn_ms, settle_ms, grace_ms, reap_ms: u64,
@@ -61,6 +66,8 @@ Handle :: struct {
 	ask: Thread_Ask,
 	ask_id: string,
 	thread_written: bool,
+	require_limits, trusted_profile, accept_unproven, limit_reply: bool,
+	unproven: agent.Limits,
 	usage_base: agent.Usage,
 	have_usage_base: bool,
 	limits:                                  Limits,
@@ -204,15 +211,21 @@ admit_config :: proc(config: agent.Session_Config, o: ^Options) -> agent.Agent_E
 		return make_error(.InvalidParams, 0, "unknown access level")
 	}
 	if o == nil {
-		return make_error(.UnsupportedCapability, 0, "restricted executable profile is not asserted")
+		return make_error(.UnsupportedCapability, LIMITS_UNPROVEN, "restricted executable profile is not asserted")
 	}
 	// The profile asserts an executable that cannot run tools, so it contradicts
 	// every tool level.
 	if config.access != .Locked && o.trusted_profile {
 		return make_error(.UnsupportedCapability, 0, "a restricted profile cannot run tools")
 	}
+	if o.trusted_profile && config.accept_unproven_limits {
+		return make_error(.InvalidParams, 0, "choose either a restricted profile or accepted limits")
+	}
 	if config.access == .Locked && !o.trusted_profile {
-		return make_error(.UnsupportedCapability, 0, "restricted executable profile is not asserted")
+		if err := agent.limits_error({}, {.Tools}, config.accept_unproven_limits); err.kind != .None {
+			err.message = "restricted executable profile is not asserted"
+			return err
+		}
 	}
 	if config.model != "" && !valid_model(config.model) {
 		return make_error(.InvalidParams, 0, "invalid model")
@@ -369,6 +382,8 @@ negotiate :: proc(options: ^Options, limits: Limits, config: agent.Session_Confi
 	h.model, h.system_prompt, h.cwd_s, h.codex_home = model, sys, wd, ch
 	h.effort = config.effort
 	h.access = config.access
+	h.require_limits, h.trusted_profile = options.require_limits, options.trusted_profile
+	h.accept_unproven = config.accept_unproven_limits
 	h.cancel = cancel
 	h.spawn_hook = options.spawn_hook
 	h.hook_ctx = options.hook_ctx

@@ -83,6 +83,7 @@ r2_open_preflights_storage_before_any_allocation :: proc(t: ^testing.T) {
 
 	{
 		cfg := agent.default_config(.ClaudeCode)
+		cfg.accept_unproven_limits = true
 		cfg.executable = exe
 		cfg.working_dir = "/tmp"
 		cfg.env = []agent.Env_Entry{{"PATH", strings.repeat("a", max_value, context.temp_allocator)}}
@@ -94,6 +95,7 @@ r2_open_preflights_storage_before_any_allocation :: proc(t: ^testing.T) {
 	count.allocs = 0
 	{
 		cfg := agent.default_config(.ClaudeCode)
+		cfg.accept_unproven_limits = true
 		cfg.executable = exe
 		cfg.working_dir = "/tmp"
 		cfg.env = []agent.Env_Entry{{"PATH", strings.repeat("a", max_value + 1, context.temp_allocator)}}
@@ -126,6 +128,7 @@ r2_open_preflights_storage_before_any_allocation :: proc(t: ^testing.T) {
 	for tc in cases {
 		count.allocs = 0
 		cfg := agent.default_config(.ClaudeCode)
+		cfg.accept_unproven_limits = true
 		cfg.executable = exe
 		cfg.working_dir = "/tmp"
 		env := [2]agent.Env_Entry{{"PATH", "/usr/bin:/bin"}, {}}
@@ -145,6 +148,7 @@ r2_open_rejects_a_working_directory_that_is_not_a_directory :: proc(t: ^testing.
 	defer mem.dynamic_arena_destroy(&arena)
 	a := mem.dynamic_arena_allocator(&arena)
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = "/usr/bin/true"
 	cfg.working_dir = "/usr/bin/true" // executable regular file: X_OK passes, ENOTDIR at spawn
 	cfg.env = []agent.Env_Entry{{"PATH", "/usr/bin:/bin"}}
@@ -256,6 +260,7 @@ r2_close_wipes_the_instructions :: proc(t: ^testing.T) {
 	defer mem.dynamic_arena_destroy(&arena)
 	a := mem.dynamic_arena_allocator(&arena)
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = "/usr/bin/true"
 	cfg.working_dir = "/tmp"
 	cfg.env = []agent.Env_Entry{{"PATH", "/usr/bin:/bin"}}

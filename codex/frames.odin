@@ -168,6 +168,73 @@ advance :: proc(h: ^Handle) {
 
 // --- reply checks -----------------------------------------------------------------------------
 
+// Validate types before assigning a verdict so a malformed reply stays a
+// protocol error even when it also contradicts a requested limit.
+thread_result_ok :: proc(h: ^Handle, result: wire.Json, identity: string) -> bool {
+	h.limit_reply = false
+	strict := h.ask != .Start || h.require_limits
+	policy, has_policy, policy_ok := nonblank_string(result, "approvalPolicy")
+	folder, has_folder, folder_ok := nonblank_string(result, "cwd")
+	if !policy_ok || !folder_ok do return false
+	sb, _ := wire.json_get(result, "sandbox")
+	#partial switch sb.kind {
+	case .Null, .String:
+	case .Object:
+		if _, present, ok := nonblank_string(sb, "type"); !present || !ok do return false
+	case:
+		return false
+	}
+	refused, details_ok := sandbox_details(h, sb, strict)
+	if !details_ok do return false
+	required, optional: agent.Limits
+	if !sandbox_echo_ok(h.access, result) {
+		if sb.kind == .Null {
+			required += {.Sandbox}
+		} else {
+			refused += {.Sandbox}
+		}
+	}
+	if strict && sb.kind != .Object do required += {.Sandbox}
+	if sb.kind == .Null && h.access == .Locked do optional += {.Sandbox}
+	if has_policy {
+		if policy != "never" do refused += {.Approval}
+	} else if strict || h.access != .DangerFullAccess {
+		optional += {.Approval}
+	}
+	if has_folder {
+		if folder != h.cwd_s do refused += {.Folder}
+	} else if strict || h.access != .DangerFullAccess {
+		optional += {.Folder}
+	}
+
+	model_mismatch, missing := false, false
+	if strict {
+		more, mismatch, absent, valid := strict_reply(h, result, identity)
+		if !valid do return false
+		refused += more
+		model_mismatch, missing = mismatch, absent
+		required += optional
+	}
+	if h.trusted_profile && !strict do optional = {}
+	if h.access == .Locked && !h.trusted_profile do optional += {.Tools}
+	err := agent.limits_error(refused, {}, h.accept_unproven)
+	if err.kind == .None {
+		if model_mismatch {
+			err = agent.model_error()
+		} else if required != {} || missing {
+			err = agent.limits_error({}, {.Sandbox}, false)
+		} else {
+			err = agent.limits_error({}, optional, h.accept_unproven)
+		}
+	}
+	if err.kind != .None {
+		h.fail_code, h.limit_reply = err.code, true
+		return false
+	}
+	h.unproven = optional
+	return true
+}
+
 // check_result validates the result of the pending request and returns the
 // identity it carries (thread for 2, turn for 3).
 check_result :: proc(h: ^Handle, id: u8, result: wire.Json) -> (identity: string, valid: bool) {
@@ -203,24 +270,11 @@ check_result :: proc(h: ^Handle, id: u8, result: wire.Json) -> (identity: string
 			}
 			nested, nested_present = ns, np
 		}
-		// Contradictory negotiated settings fail closed.
-		if pol, present, ok := nonblank_string(result, "approvalPolicy"); !ok || (present && pol != "never") {
-			return "", false
-		}
-		if !sandbox_echo_ok(h.access, result) {
-			return "", false
-		}
-		if wd, present, ok := nonblank_string(result, "cwd"); !ok || (present && wd != h.cwd_s) {
-			return "", false
-		}
 		if flat_present && nested_present && flat != nested {
 			return "", false
 		}
 		identity = flat if flat_present else nested
-		if h.ask == .Start {
-			return identity, flat_present || nested_present
-		}
-		return identity, kept_reply_ok(h, result, identity)
+		return identity, (flat_present || nested_present) && thread_result_ok(h, result, identity)
 	case 3:
 		if result.kind != .Object {
 			return "", false
@@ -281,13 +335,15 @@ Mapped :: struct {
 	tool_change: agent.Tool_Change,
 }
 
-is_tool_item :: proc(t: string) -> bool {
+item_activity :: proc(t: string) -> agent.Activity {
 	switch t {
+	case "userMessage", "agentMessage", "reasoning", "plan", "contextCompaction":
+		return .Harmless
 	case "commandExecution", "fileChange", "mcpToolCall", "webSearch", "dynamicToolCall",
-	     "collabAgentToolCall", "collabToolCall", "imageGeneration":
-		return true
+	     "collabAgentToolCall", "collabToolCall", "imageGeneration", "imageView":
+		return .Tool
 	}
-	return false
+	return .Unknown
 }
 
 tool_item_kind :: proc(t: string) -> agent.Tool_Kind {
@@ -298,47 +354,10 @@ tool_item_kind :: proc(t: string) -> agent.Tool_Kind {
 		return .Edit
 	case "webSearch":
 		return .Search
+	case "imageView":
+		return .Read
 	}
 	return .Other
-}
-
-reasoned_has :: proc(h: ^Handle, id: string) -> bool {
-	for r in h.reasoned {
-		if r == id {
-			return true
-		}
-	}
-	return false
-}
-
-Join_Status :: enum u8 {
-	Ok,
-	Malformed, // not an array of strings
-	Memory, // allocation failed: never a malformed-input verdict
-}
-
-// join_strings joins the string elements of an array with LF.
-join_strings :: proc(arr: wire.Json, a: mem.Allocator) -> (s: string, status: Join_Status) {
-	if arr.kind != .Array {
-		return "", .Malformed
-	}
-	for it in arr.items {
-		if it.kind != .String {
-			return "", .Malformed
-		}
-	}
-	parts, perr := make([]string, len(arr.items), a)
-	if perr != nil {
-		return "", .Memory
-	}
-	for it, i in arr.items {
-		parts[i] = it.text
-	}
-	joined, err := strings.join(parts, "\n", a)
-	if err != nil {
-		return "", .Memory
-	}
-	return joined, .Ok
 }
 
 // map_note interprets a notification already scoped to this turn. ok is false
@@ -376,16 +395,20 @@ map_note :: proc(h: ^Handle, method: string, params: wire.Json) -> (m: Mapped, o
 		if !tok || !tp {
 			return {}, false
 		}
-		if is_tool_item(ty) {
+		activity := item_activity(ty)
+		id: string
+		if activity != .Harmless {
 			h.receipt_tool_activity = true
-			if h.access == .Locked {
-				m.note = .Tool
-				return m, true
-			}
-			id, _, iok := wire.json_string(item, "id")
-			if !iok {
-				return {}, false
-			}
+			value, _, iok := wire.json_string(item, "id")
+			if !iok do return {}, false
+			id = value
+		}
+		switch agent.activity_rule(h.access, activity, id != "") {
+		case .Ignore:
+		case .Stop:
+			m.note = .Tool
+			return m, true
+		case .Count:
 			change := agent.Tool_Change.Started
 			if method == "item/completed" {
 				status, present, sok := wire.json_string(item, "status")
@@ -447,8 +470,18 @@ map_note :: proc(h: ^Handle, method: string, params: wire.Json) -> (m: Mapped, o
 	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/mcpToolCall/progress",
 	     "item/commandExecution/terminalInteraction":
 		h.receipt_tool_activity = true
-		if h.access == .Locked {
-			m.note = .Tool
+		if agent.activity_rule(h.access, .Tool, false) == .Stop do m.note = .Tool
+	case "model/rerouted":
+		if h.require_limits {
+			h.fail_code = MODEL_REFUSED
+			m.note = .Limit
+		}
+	case "turn/diff/updated":
+		diff, _, valid := wire.json_string(params, "diff")
+		if !valid do return {}, false
+		if diff != "" {
+			h.receipt_tool_activity = true
+			if agent.activity_rule(h.access, .Tool, false) == .Stop do m.note = .Tool
 		}
 	case "thread/tokenUsage/updated":
 		u, valid := usage_of(params)
@@ -486,6 +519,13 @@ map_note :: proc(h: ^Handle, method: string, params: wire.Json) -> (m: Mapped, o
 			m.note, m.ev, m.text = .Warn, .Warning, RETRY_TEXT
 		} else {
 			m.note = .Fatal
+		}
+	case:
+		if (strings.has_prefix(method, "item/") && method != "item/plan/delta" &&
+		    !strings.has_prefix(method, "item/reasoning/")) ||
+		   strings.has_prefix(method, "hook/") || strings.has_prefix(method, "autoApprovalReview/") {
+			h.receipt_tool_activity = true
+			if agent.activity_rule(h.access, .Unknown, false) == .Stop do m.note = .Tool
 		}
 	}
 	return m, true
@@ -578,7 +618,7 @@ handle_reply :: proc(h: ^Handle, e: Env) {
 		h.fail_code = e.rpc_code
 	}
 	before := h.core.phase
-	eff := step(h, .Reply, Input{id_kind = e.id_kind, id = e.id.i, shape = e.shape, valid = valid})
+	eff := step(h, .Reply, Input{id_kind = e.id_kind, id = e.id.i, shape = e.shape, valid = valid, limits = h.limit_reply})
 	after := h.core.phase
 	if before == .Thread && after == .Ready && !ending(h.ask) {
 		s, ok := agent.dup_string(identity, h.scratch)
@@ -613,7 +653,13 @@ handle_request :: proc(h: ^Handle, e: Env) {
 		return
 	}
 	_, known := known_request_result(e.method)
-	eff := step(h, .Request, Input{known = known, scope = scope})
+	activity := agent.Activity.Tool
+	// The reply to either request is an error and grants nothing.
+	if (strings.has_prefix(e.method, "account/") && strings.has_suffix(e.method, "/refresh")) ||
+	   e.method == "attestation/generate" {
+		activity = .Harmless
+	}
+	eff := step(h, .Request, Input{known = known, scope = scope, tool = agent.activity_rule(h.access, activity, false) == .Stop})
 	if .Respond in eff {
 		start := h.outbox.n
 		if !build_response(&h.outbox, e.id, e.method) {

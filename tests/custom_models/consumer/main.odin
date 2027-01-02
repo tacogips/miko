@@ -116,6 +116,7 @@ execute :: proc(spec: Spec) -> ^Run {
 	case .Claude:
 		d = claude.driver(&claude_options)
 		config = agent.default_config(.ClaudeCode)
+		config.accept_unproven_limits = true
 		config.executable = path(bin_dir, "/claude")
 		env[0] = {"HOME", work}
 		config.env = env[:1]
@@ -133,6 +134,7 @@ execute :: proc(spec: Spec) -> ^Run {
 		cursor_options = {executable = path(bin_dir, "/cursor"), working_dir = work, home = path(base, "/h"), tmp_dir = path(base, "/t"), timeout_ms = 8000, effort_form = spec.form}
 		d = cursor.driver(&cursor_options)
 		config = agent.default_config(.Cursor)
+		config.accept_unproven_limits = true
 		config.executable = cursor_options.executable
 	case .Cursor_Acp, .Open_Code, .Muse, .Kiro:
 		make_dir(path(base, "/scratch"))
@@ -148,12 +150,14 @@ execute :: proc(spec: Spec) -> ^Run {
 			vendor = .KiroAcp
 		}
 		config = agent.default_config(vendor)
+		config.accept_unproven_limits = true
 		config.executable = path(bin_dir, "/acp")
 	case .Pi:
 		make_dir(path(base, "/scratch"))
 		pi_options = {executable = path(bin_dir, "/pi"), working_dir = work, scratch_root = path(base, "/scratch"), allowed_models = granted[:], turn_ms = 8000, grace_ms = 150, reap_ms = 1500}
 		d = pi_rpc.driver(&pi_options)
 		config = agent.default_config(.PiRpc)
+		config.accept_unproven_limits = true
 		config.retry = {max_attempts = 1}
 	}
 	config.working_dir = work
@@ -390,6 +394,7 @@ post :: proc(h: Http, model: string) -> (Seen, agent.Outcome) {
 	s := new(Seen)
 	opts := options(h.vendor, h.base, s)
 	config := agent.default_config(h.vendor)
+	config.accept_unproven_limits = config.vendor == .CursorApi
 	config.model = model
 	config.retry = {max_attempts = 1}
 	out := agent.run_turn(ht.driver(&opts), config, {prompt = "hello"}, {emit = on_event}, {}, context.allocator)

@@ -111,6 +111,7 @@ argv_follows_the_policy_order :: proc(t: ^testing.T) {
 
 pi_config :: proc() -> agent.Session_Config {
 	c := agent.default_config(.PiRpc)
+	c.accept_unproven_limits = true
 	c.retry = {max_attempts = 1}
 	return c
 }
@@ -262,6 +263,32 @@ feed_end :: proc(f: ^Feed) {
 	delete(f.turn.frame)
 	delete(f.turn.text)
 	delete(f.got.text)
+}
+
+@(test)
+locked_echoed_user_content_is_inert_unless_it_contains_a_tool :: proc(t: ^testing.T) {
+	for c in ([?]struct {message: string, kind: agent.Error_Kind}{
+		{`{"role":"user","content":{"text":"echo"}}`, .None},
+		{`{"role":"assistant","content":{"text":"echo"}}`, .Protocol},
+		{`{"role":"user","content":[{"type":"toolCall"}]}`, .UnsupportedCapability},
+	}) {
+		for end in ([?]bool{false, true}) {
+			f: Feed
+			feed_begin(&f)
+			defer feed_end(&f)
+			f.handle.config.access = .Locked
+			line := strings.concatenate({`{"type":"message_end","message":`, c.message, "}\n"}, context.temp_allocator)
+			if end {
+				line = strings.concatenate({`{"type":"agent_end","messages":[`, c.message, "]}\n"}, context.temp_allocator)
+			}
+			err := feed(&f.turn, transmute([]u8)line)
+			testing.expectf(t, err.kind == c.kind, "%s: got %v, expected %v", line, err.kind, c.kind)
+			testing.expect_value(t, f.got.events, 0)
+			if c.kind == .None {
+				testing.expect(t, !f.turn.m.terminal && f.turn.m.ended == end)
+			}
+		}
+	}
 }
 
 @(test)

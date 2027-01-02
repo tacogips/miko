@@ -396,6 +396,7 @@ fill_drivers :: proc() {
 	setup(&cn, .ClaudeCode, fresh())
 	defer connect.destroy(&cn)
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	co: claude.Options
 	expect(connect.fill_options(&cn, &co) == .None && connect.fill_session(&cn, &cfg) == .None)
 	expect(cfg.executable == path(programs, "claude") && cfg.working_dir == cn.prepared.work && len(cfg.env) == 3)
@@ -416,6 +417,7 @@ fill_drivers :: proc() {
 		expect(!cn.prepared.ready)
 		expect(connect.prepare(&cn, {folder, "", person}) == .None)
 		cfg = agent.default_config(vendor)
+		cfg.accept_unproven_limits = true
 		expect(connect.fill_session(&cn, &cfg) == .None && len(cfg.env) == 0)
 		#partial switch vendor {
 		case .Antigravity:

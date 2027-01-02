@@ -84,7 +84,7 @@ antigravity_grant_and_capability_validation :: proc(t: ^testing.T) {
  testing.expect(t, supported_profile(.Antigravity))
  testing.expect(t, !default_model(.Antigravity, ""))
  testing.expect(t, !default_model(.Antigravity, "opencode"))
- base := agent.Session_Config{vendor = .Antigravity, executable = "/bin/agy", working_dir = "/work", model = "grant"}
+ base := agent.Session_Config{accept_unproven_limits = true, vendor = .Antigravity, executable = "/bin/agy", working_dir = "/work", model = "grant"}
  o := Options{model_grant = "grant"}
  testing.expect_value(t, validate(&o, base, {}).kind, agent.Error_Kind.None)
  testing.expect_value(t, validate(&o, base, {model_override = "grant"}).kind, agent.Error_Kind.None)
@@ -142,7 +142,7 @@ antigravity_grant_and_capability_validation :: proc(t: ^testing.T) {
  c.session_reuse = true
  testing.expect_value(t, validate(&o, c, {}).kind, agent.Error_Kind.None)
  // Other profiles never see the Antigravity rules.
- cursor := agent.Session_Config{vendor = .CursorAcp, executable = "/bin/c", working_dir = "/work"}
+ cursor := agent.Session_Config{accept_unproven_limits = true, vendor = .CursorAcp, executable = "/bin/c", working_dir = "/work"}
  none: Options
  testing.expect_value(t, validate(&none, cursor, {}).kind, agent.Error_Kind.None)
 }

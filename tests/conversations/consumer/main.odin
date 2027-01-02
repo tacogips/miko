@@ -117,6 +117,7 @@ steer_result :: proc(ctx: rawptr, _: codex.Steer_Binding, _: u32, result: codex.
 
 config :: proc(w: Workspace, vendor: agent.Vendor, exe: string) -> agent.Session_Config {
 	cfg := agent.default_config(vendor)
+	cfg.accept_unproven_limits = cfg.vendor != .Codex
 	cfg.executable, cfg.working_dir = path(bin_dir, exe), w.cwd
 	return cfg
 }
@@ -150,7 +151,7 @@ run_codex :: proc(w: Workspace, scenario: string, mode: agent.Conversation_Mode,
 
 INIT :: `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"miko","version":"1.0"}}}` + "\n" +
         `{"method":"initialized","params":{}}` + "\n"
-LOCKED_CONFIG :: `{"web_search":"disabled","mcp_servers":{},"include_apply_patch_tool":false,"features":{"shell_tool":false,"unified_exec":false,"apply_patch_freeform":false,"web_search_request":false,"apps":false,"collab":false,"dynamic_tools":false}}`
+LOCKED_CONFIG :: `{"web_search":"disabled","mcp_servers":{},"include_apply_patch_tool":false,"features":{"shell_tool":false,"unified_exec":false,"apply_patch_freeform":false,"web_search_request":false,"apps":false,"collab":false,"multi_agent":false,"dynamic_tools":false,"view_image":false,"image_generation":false,"sleep_tool":false,"hooks":false}}`
 TOOLS_CONFIG :: `{"web_search":"disabled","mcp_servers":{},"features":{"web_search_request":false,"apps":false,"collab":false,"multi_agent":false,"dynamic_tools":false}}`
 
 thread_wire :: proc(w: Workspace, level: agent.Access_Level, head: string) -> string {
@@ -232,7 +233,14 @@ codex_refusals :: proc(w: Workspace) {
 		level := agent.Access_Level.WorkspaceWrite if scenario == "root-out" else .Locked
 		o := run_codex(w, scenario, .Resume, level)
 		defer agent.free_outcome(&o, context.allocator)
-		expect(o.err.kind == .Protocol && o.err.conversation_refused && !o.err.unknown_outcome && o.attempts == 0, label)
+		code: i64
+		switch scenario {
+		case "wider", "network", "root-out", "approval", "cwd", "thread-cwd": code = agent.LIMITS_REFUSED
+		case "sandbox-missing": code = agent.LIMITS_UNPROVEN
+		case "model-echo": code = agent.MODEL_REFUSED
+		}
+		want := agent.Error_Kind.Protocol if code == 0 else .UnsupportedCapability
+		expect(o.err.kind == want && o.err.code == code && !o.err.conversation_refused && !o.err.unknown_outcome && o.attempts == 0, label)
 		no_codex_prompt(w, label)
 	}
 	o := run_codex(w, "root-in", .Resume, .WorkspaceWrite)
@@ -440,7 +448,7 @@ acp_cases :: proc() {
 		label := "acp resume refused"
 		o := run_acp(w, home, scenario, .Resume)
 		defer agent.free_outcome(&o, context.allocator)
-		expect(o.err.kind != .None && o.err.conversation_refused && !o.err.unknown_outcome &&
+		expect(o.err.kind != .None && o.err.conversation_refused == (scenario == "load-error") && !o.err.unknown_outcome &&
 		       !strings.contains(contents(path(w.cwd, "stdin")), `"method":"session/prompt"`), label)
 		checked(w, label)
 	}
@@ -483,7 +491,7 @@ cursor_cases :: proc() {
 			continue
 		}
 		codex_ok(o, "cursor-1", label)
-		prefix :: "7:--print\n15:--output-format\n11:stream-json\n"
+		prefix :: "7:--print\n15:--output-format\n11:stream-json\n6:--mode\n3:ask\n9:--sandbox\n7:enabled\n"
 		want := prefix + "2:--\n5:hello\n"
 		if mode == .Resume { want = prefix + "8:--resume\n8:cursor-1\n2:--\n5:hello\n" }
 		expect(contents(path(w.cwd, "argv")) == want, label)

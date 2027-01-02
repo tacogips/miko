@@ -184,6 +184,7 @@ boundary_request_size_through_the_driver_creates_no_child :: proc(t: ^testing.T)
 
 	opts := Options{max_frame_bytes = 1024, max_turn_bytes = 2048}
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = "/usr/bin/false" // would exit 1 if it were ever spawned
 	cfg.working_dir = "/tmp"
 	cfg.env = []agent.Env_Entry{{"PATH", "/usr/bin:/bin"}}

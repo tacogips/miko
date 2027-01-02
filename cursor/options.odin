@@ -111,6 +111,15 @@ validate_config :: proc(o: ^Options, c: agent.Session_Config) -> agent.Agent_Err
 	if c.vendor_session_id != "" && !name_ok(c.vendor_session_id) {
 		return invalid("invalid cursor session ID")
 	}
+	return agent.limits_error({}, unproven_limits(c.access), c.accept_unproven_limits)
+}
+
+unproven_limits :: proc(access: agent.Access_Level) -> agent.Limits {
+	switch access {
+	case .Locked: return {.Tools, .Sandbox}
+	case .ReadOnly: return {.Sandbox}
+	case .WorkspaceWrite, .DangerFullAccess: return {}
+	}
 	return {}
 }
 
@@ -292,7 +301,7 @@ Request :: struct {
 }
 
 // argv after the executable: --print --output-format stream-json, the switches
-// of the access level (none at .Locked), optional
+// of the access level, optional
 // --resume ID, optional --model MODEL, then -- and one literal prompt.
 build_request :: proc(r: ^Request, exe, resume, model, prompt: string, access: agent.Access_Level = .Locked) {
 	n := 0
@@ -305,12 +314,12 @@ build_request :: proc(r: ^Request, exe, resume, model, prompt: string, access: a
 	put(r, &n, "--output-format")
 	put(r, &n, "stream-json")
 	#partial switch access {
-	case .ReadOnly:
+	case .Locked, .ReadOnly:
 		put(r, &n, "--mode")
 		put(r, &n, "ask")
 		put(r, &n, "--sandbox")
 		put(r, &n, "enabled")
-		put(r, &n, "--trust")
+		if access == .ReadOnly do put(r, &n, "--trust")
 	case .DangerFullAccess:
 		put(r, &n, "--force")
 		put(r, &n, "--sandbox")

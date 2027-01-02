@@ -13,7 +13,7 @@ receipt_session :: proc(cwd, name: string) {
 		expect_line(INITIALIZED_LINE)
 		expect_line(strings.concatenate({THREAD_PREFIX, cwd, THREAD_MID,
 			`,"features":{"web_search_request":false,"apps":false,"collab":false,"multi_agent":false,"dynamic_tools":false}}}}`}))
-		line(`{"id":2,"result":{"thread":{"id":"thr-1"},"sandbox":"read-only"}}`)
+		line(strings.concatenate({`{"id":2,"result":{"thread":{"id":"thr-1"},"sandbox":"read-only","approvalPolicy":"never","cwd":"`, cwd, `"}}`}))
 	} else {
 		handshake(cwd)
 	}

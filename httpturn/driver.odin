@@ -149,6 +149,7 @@ prompt_turn :: proc(
 		mode = .Buffered
 	}
 	run_init(&r, o, mode, limits, cancel, sink, scratch)
+	r.ps.web_search = o.web_search
 	defer run_destroy(&r)
 
 	built, berr := build_turn(o, h.config, input, scratch, limits.request_bytes)
@@ -186,6 +187,7 @@ prompt_turn :: proc(
 		result.vendor_session_id = h.config.vendor_session_id
 	}
 	result.stop_reason = r.stop_reason
+	if cursor do result.unproven = {.Tools}
 	if r.ps.has_usage {
 		result.usage = r.ps.usage
 	}

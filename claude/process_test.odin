@@ -40,6 +40,7 @@ fixture_setup :: proc(t: ^testing.T, scenario: string) -> (s: Setup, ok: bool) {
 @(private = "file")
 config_for :: proc(s: Setup) -> agent.Session_Config {
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = s.exe
 	cfg.working_dir = s.cwd
 	cfg.env = FIXTURE_ENV[:]

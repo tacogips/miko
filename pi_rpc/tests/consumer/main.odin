@@ -187,6 +187,7 @@ execute :: proc(c: Case) -> Result {
 	}
 	opts.live_credential = c.grant_credential
 	cfg := a.default_config(.PiRpc)
+	cfg.accept_unproven_limits = true
 	cfg.retry = {max_attempts = 1}
 	cfg.model = c.model
 	if c.credential != "" {
@@ -409,7 +410,7 @@ main :: proc() {
 		{"exit", .Process, true},
 		{"die", .Process, true},
 		{"tool", .UnsupportedCapability, true},
-		{"unknown_event", .Protocol, true},
+		{"unknown_event", .UnsupportedCapability, true},
 		{"prompt_failed", .Process, false},
 		{"bad_disposition", .Protocol, true},
 		{"stale_reply", .Protocol, true},
@@ -442,7 +443,8 @@ main :: proc() {
 	}
 	{
 		r := execute({scenario = "model_conflict", model = "vendor/model", grant_model = true})
-		fail_turn(r, .Protocol, "contradictory model state")
+		fail_turn(r, .UnsupportedCapability, "contradictory model state")
+		expect(r.out.err.code == a.MODEL_REFUSED, "model refused code")
 		finish(&r)
 		r = execute({scenario = "model_reject", model = "vendor/model", grant_model = true})
 		fail_turn(r, .Process, "rejected model selection")
@@ -577,6 +579,7 @@ main :: proc() {
 		opts := pi.Options{executable = fixture, working_dir = dir, scratch_root = scratch, turn_ms = 8000, grace_ms = 150, reap_ms = 1500}
 		d := pi.driver(&opts)
 		cfg := a.default_config(.PiRpc)
+		cfg.accept_unproven_limits = true
 		cfg.retry = {max_attempts = 1}
 		handle, err := d.open(d.ctx, cfg, {}, context.allocator)
 		expect(err.kind == .None && handle != nil, "open")

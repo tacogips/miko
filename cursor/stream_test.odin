@@ -85,7 +85,6 @@ feed_all :: proc(s: ^Stream, data: string, step: int) -> agent.Agent_Error {
 SUCCESS :: "{\"type\":\"system\",\"session_id\":\"sess-1\"}\n" +
 	"{\"type\":\"assistant\",\"subtype\":\"delta\",\"text\":\"h\xc3\xa9llo \"}\n" +
 	"{\"subtype\":\"delta\",\"text\":\"world\"}\n" +
-	"{\"type\":\"tool_call\",\"subtype\":\"started\",\"call_id\":\"c1\",\"tool_call\":{\"secret\":\"SENTINEL\"}}\n" +
 	"{\"type\":\"text\",\"text\":\"partial\"}\n" +
 	"{\"type\":\"result\",\"session_id\":\"sess-1\",\"result\":\"final answer\",\"usage\":{\"input_tokens\":0,\"output_tokens\":5,\"cost_usd\":0.25}}\n"
 
@@ -98,16 +97,14 @@ every_fragmentation_gives_the_same_ordered_progress :: proc(t: ^testing.T) {
 		test_stream_init(&s, &seen)
 		e := feed_all(&s, SUCCESS, step)
 		testing.expectf(t, e.kind == .None, "step %d: %v %s", step, e.kind, e.message)
-		testing.expect_value(t, len(seen.kinds), 4)
-		if len(seen.kinds) == 4 {
+		testing.expect_value(t, len(seen.kinds), 3)
+		if len(seen.kinds) == 3 {
 			testing.expect_value(t, seen.kinds[0], agent.Event_Kind.TextDelta)
 			testing.expect_value(t, seen.texts[0], "héllo ")
 			testing.expect_value(t, seen.kinds[1], agent.Event_Kind.TextDelta)
 			testing.expect_value(t, seen.texts[1], "world")
-			testing.expect_value(t, seen.kinds[2], agent.Event_Kind.Warning)
-			testing.expect_value(t, seen.texts[2], WARNING_TOOL)
-			testing.expect_value(t, seen.kinds[3], agent.Event_Kind.ResponseSnapshot)
-			testing.expect_value(t, seen.texts[3], "partial")
+			testing.expect_value(t, seen.kinds[2], agent.Event_Kind.ResponseSnapshot)
+			testing.expect_value(t, seen.texts[2], "partial")
 		}
 		testing.expect_value(t, s.m.phase, Phase.Staged)
 		testing.expect_value(t, s.staged_text, "final answer")
@@ -191,7 +188,8 @@ rejected_shapes_fail_whole_records_before_emission :: proc(t: ^testing.T) {
 		copy(full, data)
 		full[len(data)] = '\n'
 		e := stream_feed(&s, full)
-		testing.expectf(t, e.kind == .Protocol, "%q gave %v", line, e.kind)
+		want := agent.Error_Kind.UnsupportedCapability if line == `{"type":"unknown"}` else .Protocol
+		testing.expectf(t, e.kind == want, "%q gave %v", line, e.kind)
 		testing.expect_value(t, len(seen.kinds), 0)
 		testing.expect(t, s.staged_text == "", "nothing was staged")
 		delete(full)
@@ -498,7 +496,7 @@ test_tool_level_accounts_tool_records :: proc(t: ^testing.T) {
 test_access_argv_is_exact :: proc(t: ^testing.T) {
 	levels := [?]agent.Access_Level{.Locked, .ReadOnly, .DangerFullAccess}
 	wants := [?]string {
-		"e|--print|--output-format|stream-json|--resume|r|--model|m|--|p",
+		"e|--print|--output-format|stream-json|--mode|ask|--sandbox|enabled|--resume|r|--model|m|--|p",
 		"e|--print|--output-format|stream-json|--mode|ask|--sandbox|enabled|--trust|--resume|r|--model|m|--|p",
 		"e|--print|--output-format|stream-json|--force|--sandbox|disabled|--trust|--resume|r|--model|m|--|p",
 	}
@@ -506,5 +504,27 @@ test_access_argv_is_exact :: proc(t: ^testing.T) {
 		r: Request
 		build_request(&r, "e", "r", "m", "p", level)
 		testing.expect_value(t, strings.join(r.words[:r.count], "|", context.temp_allocator), wants[i])
+	}
+}
+
+@(test)
+locked_tool_does_not_emit_and_readonly_counts_it :: proc(t: ^testing.T) {
+	for access in ([?]agent.Access_Level{.Locked, .ReadOnly}) {
+		seen: Seen
+		s: Stream
+		test_stream_init(&s, &seen)
+		defer test_stream_free(&s)
+		defer seen_free(&seen)
+		s.access = access
+		e := stream_record(&s, `{"type":"tool_call","subtype":"started","call_id":"c1","tool_call":{"shellToolCall":{"args":{"text":"SENTINEL"}}}}`)
+		if access == .Locked {
+			testing.expect(t, e.kind == .UnsupportedCapability && len(seen.kinds) == 0)
+		} else {
+			testing.expect(t, e.kind == .None && len(seen.kinds) == 1 && s.tools.counts.started == 1)
+			if len(seen.kinds) == 1 {
+				testing.expect_value(t, seen.kinds[0], agent.Event_Kind.Warning)
+				testing.expect(t, !strings.contains(seen.texts[0], "SENTINEL"))
+			}
+		}
 	}
 }

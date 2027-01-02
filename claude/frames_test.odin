@@ -74,6 +74,7 @@ harness_init :: proc(hn: ^Harness, c: ^Collector, frame_cap, turn_cap: u64) {
 	a := mem.dynamic_arena_allocator(&hn.arena)
 	hn.h.limits = Limits{1000, 100, 100, frame_cap, turn_cap}
 	r := new(Run, a)
+	hn.h.accept_unproven = true
 	r.h = &hn.h
 	r.scratch = a
 	r.sink = collector_sink(c)
@@ -181,7 +182,7 @@ frames_protocol_failures :: proc(t: ^testing.T) {
 	expect_protocol(t, "\r\n", P_BLANK)
 	expect_protocol(t, "{oops}\n", P_MALFORMED)
 	expect_protocol(t, "\xff\xfe\n", P_UTF8)
-	expect_protocol(t, `{"type":"mystery"}` + "\n", P_UNKNOWN_TYPE)
+	expect_denied(t, `{"type":"mystery"}` + "\n")
 	expect_protocol(t, `{"a":1}` + "\n", P_BAD_FIELD)
 	expect_protocol(t, `{"type":"system","session_id":"a"}` + "\n" + `{"type":"system","session_id":"b"}` + "\n", P_SESSION_CONFLICT)
 	res :: `{"type":"result","subtype":"success","is_error":false,"result":"x"}` + "\n"

@@ -248,6 +248,7 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 		return {}, agent.tool_ledger_error(&ran, err)
 	}
 	result.tools = ran.counts
+	result.unproven = unproven_limits((^Handle)(handle).config.access)
 	return result, {}
 }
 
@@ -274,7 +275,7 @@ prompt_once :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	s.sink = sink
 	s.cancel = cancel
 	s.resume = h.conversation.resume_id
-	s.access = h.config.access
+	s.access, s.working_dir = h.config.access, h.config.working_dir
 	if s.access != .Locked {
 		s.line_limit, s.stdout_limit, s.record_limit = TOOL_FRAME_LIMIT, TOOL_STDOUT_LIMIT, TOOL_RECORD_LIMIT
 	}

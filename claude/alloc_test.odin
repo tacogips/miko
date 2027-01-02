@@ -68,6 +68,7 @@ acase_init :: proc(c: ^ACase, fail_at: int) {
 	good := mem.dynamic_arena_allocator(&c.setup)
 	c.h.limits = Limits{1000, 100, 100, 4096, 65536}
 	r := new(Run, good)
+	c.h.accept_unproven = true
 	r.h = &c.h
 	r.scratch = fa
 	r.sink = collector_sink(&c.col)
@@ -212,6 +213,7 @@ alloc_request_encoding_fails_closed :: proc(t: ^testing.T) {
 alloc_open_fails_closed_without_leaking_a_handle :: proc(t: ^testing.T) {
 	env := []agent.Env_Entry{{"PATH", "/usr/bin:/bin"}}
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = "/usr/bin/true"
 	cfg.working_dir = "/tmp"
 	cfg.env = env
@@ -256,6 +258,7 @@ alloc_open_fails_closed_without_leaking_a_handle :: proc(t: ^testing.T) {
 @(test)
 alloc_open_medium_effort_fails_closed :: proc(t: ^testing.T) {
 	cfg := agent.default_config(.ClaudeCode)
+	cfg.accept_unproven_limits = true
 	cfg.executable = "/usr/bin/true"
 	cfg.working_dir = "/tmp"
 	cfg.env = []agent.Env_Entry{{"PATH", "/usr/bin:/bin"}}

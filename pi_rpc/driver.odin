@@ -328,7 +328,7 @@ on_response :: proc(t: ^Turn, f: Frame) -> agent.Agent_Error {
 		}
 	case "set_model":
 		if (f.has_provider && f.provider != PROVIDER_NAME) || (f.has_model && f.model_id != t.expect_model) || (f.has_alt && f.alt_id != t.expect_model) {
-			return proto("pi RPC model state contradicts the request")
+			return agent.model_error()
 		}
 	}
 	return {}
@@ -382,10 +382,43 @@ on_tool :: proc(t: ^Turn, f: Frame) -> agent.Agent_Error {
 	return {}
 }
 
+account_unknown_blocks :: proc(t: ^Turn, message: wire.Json) -> agent.Agent_Error {
+	content, _ := wire.json_get(message, "content")
+	for block in content.items {
+		typ, _, _ := wire.json_string(block, "type")
+		switch typ {
+		case "text", "image", "thinking", "toolCall": continue
+		}
+		id, _, ok := wire.json_string(block, "id")
+		if !ok do return proto("invalid pi RPC tool ID")
+		if agent.activity_rule(t.h.config.access, .Unknown, id != "") == .Count {
+			if e := on_tool(t, {tool_id = id, tool_event = .Start, tool_valid = true}); e.kind != .None do return e
+		}
+	}
+	return {}
+}
+
 handle_frame :: proc(t: ^Turn, f: Frame) -> agent.Agent_Error {
 	m := &t.m
 	if m.terminal {
 		return proto("pi RPC output after the decision")
+	}
+	activity := f.activity
+	if f.kind == .Tool do activity = .Tool
+	if f.kind == .Unknown do activity = .Unknown
+	rule := agent.activity_rule(t.h.config.access, activity, f.tool_id != "")
+	if rule == .Stop {
+		_ = machine_fail(m, .Tool)
+		return fault_error(t)
+	}
+	if activity == .Unknown && rule == .Count {
+		if f.kind == .Unknown || f.kind == .Inert do return on_tool(t, f)
+	}
+	if t.h.config.access != .Locked {
+		if e := account_unknown_blocks(t, f.message); e.kind != .None do return e
+		for message in f.messages {
+			if e := account_unknown_blocks(t, message); e.kind != .None do return e
+		}
 	}
 	accepted := true
 	switch f.kind {
@@ -394,11 +427,7 @@ handle_frame :: proc(t: ^Turn, f: Frame) -> agent.Agent_Error {
 	case .Inert:
 		return {}
 	case .Tool:
-		if t.h.config.access != .Locked {
-			return on_tool(t, f)
-		}
-		_ = machine_fail(m, .Tool)
-		return fault_error(t)
+		return on_tool(t, f)
 	case .Dialog:
 		return on_dialog(t, f)
 	case .Response:
@@ -762,6 +791,8 @@ prompt_turn :: proc(handle: rawptr, input: agent.Turn_Input, attempt: u32, sink:
 	err = agent.tool_ledger_error(&ledger, err)
 	if err.kind == .None {
 		result.tools = ledger.counts
+		access := (^Handle)(handle).config.access
+		if access == .Locked || access == .ReadOnly do result.unproven = {.Tools}
 	}
 	return
 }

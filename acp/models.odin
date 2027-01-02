@@ -44,13 +44,20 @@ selection_error :: proc(s: Selection) -> agent.Agent_Error {
 
 // selection_ack validates the success result of session/set_model. A result may
 // echo the session or model, and any echo must equal this request.
+selection_ack_error :: proc(result: wire.Json, session, model: string) -> agent.Agent_Error {
+ if result.kind == .Null { return {} }
+ if result.kind != .Object {
+  return {kind = .Protocol, message = "invalid ACP model acknowledgement"}
+ }
+ sid, has_sid := wire.json_get(result, "sessionId")
+ id, has_id := wire.json_get(result, "modelId")
+ if (has_sid && (sid.kind != .String || sid.text != session)) || (has_id && id.kind != .String) {
+  return {kind = .Protocol, message = "invalid ACP model acknowledgement"}
+ }
+ if has_id && id.text != model { return agent.model_error() }
+ return {}
+}
+
 selection_ack :: proc(result: wire.Json, session, grant: string) -> bool {
-	if result.kind == .Null { return true }
-	if result.kind != .Object { return false }
-	for want in ([2][2]string{{"sessionId", session}, {"modelId", grant}}) {
-		item, found := wire.json_get(result, want[0])
-		if !found { continue }
-		if item.kind != .String || item.text != want[1] { return false }
-	}
-	return true
+	return selection_ack_error(result, session, grant).kind == .None
 }

@@ -71,46 +71,49 @@ sandbox_echo_ok :: proc(access: agent.Access_Level, result: wire.Json) -> bool {
 }
 
 @(private)
-kept_reply_ok :: proc(h: ^Handle, result: wire.Json, identity: string) -> bool {
-	if !agent.valid_conversation_id(identity) || (h.ask == .Resume && identity != h.ask_id) {
-		return false
-	}
-	policy, pp, pok := nonblank_string(result, "approvalPolicy")
-	cwd, cp, cok := nonblank_string(result, "cwd")
-	model, mp, mok := nonblank_string(result, "model")
-	if !(pp && pok && policy == "never" && cp && cok && cwd == h.cwd_s && mp && mok) ||
-	   (h.model != "" && model != h.model) {
-		return false
-	}
-	sb, _ := wire.json_get(result, "sandbox")
-	if sb.kind != .Object || !sandbox_echo_ok(h.access, result) {
-		return false
-	}
+sandbox_details :: proc(h: ^Handle, sb: wire.Json, strict: bool) -> (refused: agent.Limits, valid: bool) {
 	if network, found := wire.json_get(sb, "networkAccess"); found && h.access != .DangerFullAccess {
-		if network.kind != .Bool || network.boolean { return false }
+		if network.kind != .Bool do return {}, false
+		if network.boolean do refused += {.Network}
 	}
-	if roots, found := wire.json_get(sb, "writableRoots"); found && h.access == .WorkspaceWrite {
-		if roots.kind != .Array { return false }
+	if roots, found := wire.json_get(sb, "writableRoots"); found && h.access == .WorkspaceWrite && strict {
+		if roots.kind != .Array do return {}, false
 		for root in roots.items {
-			if root.kind != .String || !process.abs_clean(root.text) || !process.under(root.text, h.cwd_s) {
-				return false
-			}
+			if root.kind != .String do return {}, false
+			if !process.abs_clean(root.text) || !process.under(root.text, h.cwd_s) do refused += {.Sandbox}
 		}
 	}
+	return refused, true
+}
+
+@(private)
+strict_reply :: proc(h: ^Handle, result: wire.Json, identity: string) -> (refused: agent.Limits, model_mismatch, missing, valid: bool) {
+	if !agent.valid_conversation_id(identity) || (h.ask == .Resume && identity != h.ask_id) {
+		return {}, false, false, false
+	}
+	model, present, ok := nonblank_string(result, "model")
+	if !ok do return {}, false, false, false
 	thread, _ := wire.json_get(result, "thread")
-	if thread.kind != .Object { return false }
-	if id, present, valid := nonblank_string(thread, "id"); !present || !valid || id != identity {
-		return false
+	if thread.kind != .Object do return {}, false, false, false
+	if id, found, valid_id := nonblank_string(thread, "id"); !found || !valid_id || id != identity {
+		return {}, false, false, false
 	}
-	ephemeral, _ := wire.json_get(thread, "ephemeral")
-	if ephemeral.kind != .Bool || ephemeral.boolean { return false }
-	if wd, present := wire.json_get(thread, "cwd"); present && (wd.kind != .String || wd.text != h.cwd_s) {
-		return false
+	ephemeral, has_ephemeral := wire.json_get(thread, "ephemeral")
+	if has_ephemeral && ephemeral.kind != .Bool do return {}, false, false, false
+	if h.ask != .Start {
+		if !has_ephemeral || ephemeral.boolean do return {}, false, false, false
+	} else if has_ephemeral && !ephemeral.boolean {
+		refused += {.Sandbox}
 	}
-	status, found := wire.json_get(thread, "status")
-	if !found || status.kind != .Object { return false }
-	ty, present, valid := nonblank_string(status, "type")
-	return present && valid && (ty == "idle" || ty == "notLoaded")
+	if wd, found := wire.json_get(thread, "cwd"); found {
+		if wd.kind != .String do return {}, false, false, false
+		if wd.text != h.cwd_s do refused += {.Folder}
+	}
+	status, _ := wire.json_get(thread, "status")
+	if status.kind != .Object do return {}, false, false, false
+	ty, found, status_ok := nonblank_string(status, "type")
+	valid = found && status_ok && (ty == "idle" || ty == "notLoaded")
+	return refused, present && h.model != "" && model != h.model, !present || !has_ephemeral, valid
 }
 
 @(private)

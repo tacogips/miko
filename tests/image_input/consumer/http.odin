@@ -51,6 +51,7 @@ http_execute :: proc(slot: int, input: agent.Turn_Input, expected_body: string) 
 		deadline_ms = 5000,
 	}
 	config := agent.default_config(vendor)
+	config.accept_unproven_limits = config.vendor == .CursorApi
 	config.model = "example"
 	tracker: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&tracker, context.allocator)

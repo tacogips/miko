@@ -285,6 +285,9 @@ validate_config :: proc(o: ^Options, c: agent.Session_Config) -> agent.Agent_Err
 	if _, e := credential_choice(o, c); e.kind != .None {
 		return e
 	}
+	if c.access == .Locked || c.access == .ReadOnly {
+		return agent.limits_error({}, {.Tools}, c.accept_unproven_limits)
+	}
 	return {}
 }
 

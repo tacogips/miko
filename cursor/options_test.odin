@@ -22,6 +22,7 @@ test_env := [1]agent.Env_Entry{{"A", "b"}}
 
 good_config :: proc(o: ^Options) -> agent.Session_Config {
 	c := agent.default_config(.Cursor)
+	c.accept_unproven_limits = true
 	c.executable = o.executable
 	c.working_dir = o.working_dir
 	return c
@@ -219,13 +220,13 @@ inputs_are_checked_before_launch :: proc(t: ^testing.T) {
 request_has_the_pinned_flag_order :: proc(t: ^testing.T) {
 	r: Request
 	build_request(&r, "/x/exe", "", "", "hello")
-	want := [?]string{"/x/exe", "--print", "--output-format", "stream-json", "--", "hello"}
+	want := [?]string{"/x/exe", "--print", "--output-format", "stream-json", "--mode", "ask", "--sandbox", "enabled", "--", "hello"}
 	testing.expect_value(t, r.count, len(want))
 	for w, i in want {
 		testing.expect_value(t, r.words[i], w)
 	}
 	build_request(&r, "/x/exe", "sess-1", "gpt-5.5-high", "-- $HOME `x`")
-	want2 := [?]string{"/x/exe", "--print", "--output-format", "stream-json", "--resume", "sess-1", "--model", "gpt-5.5-high", "--", "-- $HOME `x`"}
+	want2 := [?]string{"/x/exe", "--print", "--output-format", "stream-json", "--mode", "ask", "--sandbox", "enabled", "--resume", "sess-1", "--model", "gpt-5.5-high", "--", "-- $HOME `x`"}
 	testing.expect_value(t, r.count, len(want2))
 	for w, i in want2 {
 		testing.expect_value(t, r.words[i], w)

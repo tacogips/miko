@@ -236,7 +236,10 @@ test_stream_shapes_all_complete_with_expected_text :: proc(t: ^testing.T) {
 		}
 		r: Run
 		opts := Options{grace_ms = 200, reap_ms = 2000}
-		exec(&r, config_for(s), HELLO, &opts)
+		cfg := config_for(s)
+		read_only := c.name == "stale" || c.name == "deny"
+		if read_only do cfg.access = .ReadOnly
+		exec(&r, cfg, HELLO, &opts, trusted = !read_only)
 		testing.expectf(t, r.out.err.kind == .None, "%s: kind %v code %d", c.name, r.out.err.kind, r.out.err.code)
 		testing.expectf(t, r.out.close_error.kind == .None, "%s: close %v", c.name, r.out.close_error.kind)
 		testing.expectf(t, r.out.result.result_text == c.want, "%s: got %q", c.name, r.out.result.result_text)
@@ -1073,6 +1076,7 @@ audit_case :: proc(t: ^testing.T, name: string, mode := "accept") {
         cfg.env = env_of("HOME",s.home,"CODEX_HOME",s.chome,"AUDIT_SECRET","HelloWorld")
     }
     settling := name=="settle_ack" || name=="settle_done"
+    if settling { cfg.access = .ReadOnly }
     marker, _ := strings.clone_to_cstring(strings.concatenate({s.cwd,"/denied.ok"},context.temp_allocator),context.temp_allocator)
     if settling { _ = posix.rmdir(marker) }
     a := Audit{mode=mode, last=2, events=make([dynamic]agent.Event,context.temp_allocator)}
@@ -1081,7 +1085,7 @@ audit_case :: proc(t: ^testing.T, name: string, mode := "accept") {
         a.expire_after_receipt = name == "settle_ack"
     }
     if settling || name=="tail" { a.last=1 }
-    opts := Options{trusted_profile=true, spawn_hook=audit_spawn, hook_ctx=&a, settle_ms=350, grace_ms=150, turn_ms=3000}
+    opts := Options{trusted_profile=!settling, spawn_hook=audit_spawn, hook_ctx=&a, settle_ms=350, grace_ms=150, turn_ms=3000}
     d := driver(&opts)
     d.open = audit_open
     d.close = audit_close
@@ -1301,7 +1305,10 @@ live_receipt_case :: proc(t: ^testing.T, tc: Receipt_Case, close_fault: agent.Er
 	a := mem.dynamic_arena_allocator(&arena)
 	cfg := config_for(s)
 	read_only := strings.has_prefix(tc.name, "receipt_ro_")
-	if read_only {cfg.access = .ReadOnly}
+	if read_only {
+		cfg.access = .ReadOnly
+		cfg.accept_unproven_limits = true
+	}
 	rec: Pid_Rec
 	opts := Options{trusted_profile = !read_only, spawn_hook = record_pid, hook_ctx = &rec,
 		settle_ms = 750, grace_ms = 50, reap_ms = 2000, turn_ms = 5000}

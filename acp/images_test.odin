@@ -143,6 +143,7 @@ image_exchange_prewrite :: proc(t: ^testing.T) {
 		defer exchange_probe = {}
 		opts: Options
 		config := agent.default_config(.CursorAcp)
+		config.accept_unproven_limits = true
 		config.working_dir = "/w"
 		phase: State
 		testing.expect(t, start_prompt(&phase))

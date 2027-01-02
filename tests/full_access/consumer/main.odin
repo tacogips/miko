@@ -146,6 +146,7 @@ execute :: proc(spec: Spec) -> ^Run {
 	case .Claude:
 		d = claude.driver(&claude_options)
 		config = agent.default_config(.ClaudeCode)
+		config.accept_unproven_limits = true
 		config.executable = executable
 		config.working_dir = work
 		env[0] = {"HOME", work}
@@ -165,6 +166,7 @@ execute :: proc(spec: Spec) -> ^Run {
 		cursor_options = {executable = executable, working_dir = work, home = path(base, "/h"), tmp_dir = path(base, "/t"), timeout_ms = turn_ms}
 		d = cursor.driver(&cursor_options)
 		config = agent.default_config(.Cursor)
+		config.accept_unproven_limits = true
 		config.executable = executable
 		config.working_dir = work
 	case .Acp:
@@ -172,6 +174,7 @@ execute :: proc(spec: Spec) -> ^Run {
 		acp_options = {allocator = context.allocator, scratch_root = path(base, "/scratch"), turn_ms = turn_ms, grace_ms = 150, reap_ms = 1500}
 		d = acp.driver(&acp_options)
 		config = agent.default_config(.OpenCodeAcp if spec.opencode else .CursorAcp)
+		config.accept_unproven_limits = true
 		config.executable = executable
 		config.working_dir = work
 	case .Pi:
@@ -182,6 +185,7 @@ execute :: proc(spec: Spec) -> ^Run {
 		}
 		d = pi_rpc.driver(&pi_options)
 		config = agent.default_config(.PiRpc)
+		config.accept_unproven_limits = true
 		config.retry = {max_attempts = 1}
 	}
 	config.access = spec.level
@@ -240,7 +244,7 @@ thread_line :: proc(cwd, sandbox, config: string) -> string {
 	return path(`{"id":2,"method":"thread/start","params":{"ephemeral":true,"cwd":"`, cwd, `","sandbox":"`, sandbox, `","approvalPolicy":"never","config":`, config, `}}`)
 }
 
-LOCKED_CONFIG :: `{"web_search":"disabled","mcp_servers":{},"include_apply_patch_tool":false,"features":{"shell_tool":false,"unified_exec":false,"apply_patch_freeform":false,"web_search_request":false,"apps":false,"collab":false,"dynamic_tools":false}}`
+LOCKED_CONFIG :: `{"web_search":"disabled","mcp_servers":{},"include_apply_patch_tool":false,"features":{"shell_tool":false,"unified_exec":false,"apply_patch_freeform":false,"web_search_request":false,"apps":false,"collab":false,"multi_agent":false,"dynamic_tools":false,"view_image":false,"image_generation":false,"sleep_tool":false,"hooks":false}}`
 TOOL_CONFIG :: `{"web_search":"disabled","mcp_servers":{},"features":{"web_search_request":false,"apps":false,"collab":false,"multi_agent":false,"dynamic_tools":false}}`
 
 PI_FIXED := [?]string{"--mode", "rpc", "--no-session", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp", "--no-approve"}
@@ -320,14 +324,14 @@ check_golden :: proc(driver: Driver_Name) {
 		expect(succeeded(r), label)
 	case .Cursor:
 		r := execute({driver = driver, scenario = "ok"})
-		expect(argv_is(r, {"--print", "--output-format", "stream-json", "--", "hello"}), label)
+		expect(argv_is(r, {"--print", "--output-format", "stream-json", "--mode", "ask", "--sandbox", "enabled", "--", "hello"}), label)
 		expect(succeeded(r), label)
 	case .Acp:
 		r := execute({driver = driver, scenario = "permission", opencode = true})
 		expect(argv_is(r, {"acp"}), label)
 		expect(env_value(r, "OPENCODE_CONFIG_CONTENT") == OPENCODE_LOCKED, label)
 		expect(stdin_line(r, 3) == CANCELLED_REPLY, label)
-		expect(succeeded(r), label)
+		expect(r.out.err.kind == .UnsupportedCapability && r.out.err.unknown_outcome && denials(r) == 1, label)
 	case .Pi:
 		r := execute({driver = driver, scenario = "ok"})
 		expect(argv_is(r, pi_argv({"--no-tools"})), label)
@@ -415,7 +419,8 @@ check_grant :: proc() {
 check_echo :: proc() {
 	for scenario in ([?]string{"echo_absent", "echo_readonly", "echo_external"}) {
 		r := execute({driver = .Codex, level = .DangerFullAccess, scenario = scenario})
-		expect(r.out.err.kind == .Protocol && r.out.attempts == 0, "codex echo")
+		expect(r.out.err.kind == .UnsupportedCapability && r.out.attempts == 0 &&
+		       r.out.err.code == (agent.LIMITS_UNPROVEN if scenario == "echo_absent" else agent.LIMITS_REFUSED), "codex echo")
 		expect(!strings.contains(slurp(path(r.work, "/stdin")), "turn/start"), "codex echo")
 	}
 }
@@ -423,7 +428,8 @@ check_echo :: proc() {
 check_mode :: proc() {
 	for scenario in ([?]string{"mode_absent", "mode_default", "no_init"}) {
 		r := execute({driver = .Claude, level = .DangerFullAccess, scenario = scenario})
-		expect(r.out.err.kind == .Protocol && r.out.err.code == 17, "claude mode")
+		expect(r.out.err.kind == .UnsupportedCapability &&
+		       r.out.err.code == (agent.LIMITS_REFUSED if scenario == "mode_default" else agent.LIMITS_UNPROVEN), "claude mode")
 	}
 }
 

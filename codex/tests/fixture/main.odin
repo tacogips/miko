@@ -201,17 +201,22 @@ REASON_DONE_1 :: `{"method":"item/completed","params":{` + T + `,"item":{"type":
 REASON_DONE_3 :: `{"method":"item/completed","params":{` + T + `,"item":{"type":"reasoning","id":"r3","summary":["s1","s2"],"content":[]}}}`
 
 // handshake performs the exact negotiation and returns after thread/start.
-handshake :: proc(cwd: string, model: string = "") {
+handshake :: proc(cwd: string, model: string = "", read_only := false) {
 	expect_line(INIT_LINE)
 	line(strings.concatenate({`{"id":1,"result":{"codexHome":"`, codex_home, `","userAgent":"fixture"}}`}))
 	expect_line(INITIALIZED_LINE)
 	got := expect_prefix(strings.concatenate({THREAD_PREFIX, cwd, THREAD_MID}))
+	if read_only {
+		if strings.contains(got, `"shell_tool":false`) do exit(95)
+		line(strings.concatenate({`{"id":2,"result":{"thread":{"id":"thr-1"},"sandbox":{"type":"readOnly"},"approvalPolicy":"never","cwd":"`, cwd, `"}}`}))
+		return
+	}
 	if !strings.contains(got, `"features":{"shell_tool":false`) {
 		exit(95)
 	}
-	tail := `false}}}}`
+	tail := `"view_image":false,"image_generation":false,"sleep_tool":false,"hooks":false}}}}`
 	if model != "" {
-		tail = strings.concatenate({`false}},"model":"`, model, `"}}`})
+		tail = strings.concatenate({`"view_image":false,"image_generation":false,"sleep_tool":false,"hooks":false}},"model":"`, model, `"}}`})
 	}
 	if !strings.has_suffix(got, tail) {
 		exit(95)
@@ -275,7 +280,14 @@ peer_session :: proc(cwd, name: string) {
 		line(`{"id":"s2","method":"some/unknown","params":{}}`)
 		peer_expect(`{"id":"s2","error":{"code":-32601,"message":"method not supported"}}`)
 	}
-	line(`{"id":2,"result":{"thread":{"id":"thr-\u00e9\u20ac"}}}`)
+	if name == "peer_startup" {
+		if !strings.contains(got, `"view_image":false`) do exit(95)
+		line(`{"id":2,"result":{"thread":{"id":"thr-\u00e9\u20ac"}}}`)
+	} else {
+		if !strings.contains(got, `"multi_agent":false,"dynamic_tools":false`) || strings.contains(got, `"shell_tool":false`) do exit(95)
+		line(strings.concatenate({`{"id":2,"result":{"thread":{"id":"thr-\u00e9\u20ac"},"approvalPolicy":"never","cwd":"`,
+		                          cwd, `","sandbox":{"type":"readOnly"}}}`}))
+	}
 	peer_expect(`{"id":3,"method":"turn/start","params":{"threadId":"thr-é€","input":[{"type":"text","text":"hello"}]}}`)
 	line(REPLY3)
 	line(`{"method":"item/agentMessage/delta","params":{` + PEER_T + `,"itemId":"m1","delta":"Hel"}}`)
@@ -365,6 +377,8 @@ main :: proc() {
 	switch name {
 	case "model", "encode_override":
 		handshake(cwd, "gpt-test-1")
+	case "settle_ack", "settle_done", "stale", "deny":
+		handshake(cwd, read_only = true)
 	case:
 		handshake(cwd)
 	}

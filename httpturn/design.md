@@ -203,3 +203,10 @@ mise run --jobs 1 test:httpturn ::: verify:packages ::: test:neutral ::: test:co
 
 This driver executes no tool, so any `Session_Config.access` above `.Locked`
 is `.UnsupportedCapability` before the transport is called.
+
+
+Streaming answers stop on output tool activity and on a tool-use terminal.
+The permitted tool-shaped items are the supported web search responses
+when the host grants web search. OpenAI responses that report offered tools
+without such a grant fail with `LIMITS_REFUSED`. Cursor API cannot confirm
+its tool limits and needs `Session_Config.accept_unproven_limits`.

@@ -170,6 +170,9 @@ validate :: proc(o: ^Options, c: agent.Session_Config, input: agent.Turn_Input) 
  if c.model != "" && !agent.valid_model(c.model) {
   return {kind = .InvalidParams, message = "invalid ACP model"}
  }
+ if c.access == .Locked {
+  if e := agent.limits_error({}, {.Tools}, c.accept_unproven_limits); e.kind != .None { return e }
+ }
  return agent.check_images(input.images, agent.default_image_limits(), c.working_dir)
 }
 

@@ -64,7 +64,7 @@ kept_thread_confirmation :: proc(t: ^testing.T) {
 
 @(test)
 kept_thread_request_bytes :: proc(t: ^testing.T) {
-	base :: `"cwd":"/work","sandbox":"read-only","approvalPolicy":"never","config":{"web_search":"disabled","mcp_servers":{},"include_apply_patch_tool":false,"features":{"shell_tool":false,"unified_exec":false,"apply_patch_freeform":false,"web_search_request":false,"apps":false,"collab":false,"dynamic_tools":false}}`
+	base :: `"cwd":"/work","sandbox":"read-only","approvalPolicy":"never","config":{"web_search":"disabled","mcp_servers":{},"include_apply_patch_tool":false,"features":{"shell_tool":false,"unified_exec":false,"apply_patch_freeform":false,"web_search_request":false,"apps":false,"collab":false,"multi_agent":false,"dynamic_tools":false,"view_image":false,"image_generation":false,"sleep_tool":false,"hooks":false}}`
 	b: Wbuf
 	wb_init(&b, context.allocator)
 	defer wb_release(&b)

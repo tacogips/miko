@@ -47,6 +47,7 @@ Session_Config :: struct {
     session_reuse: bool,
     retry: Retry_Policy,
     access: Access_Level,
+    accept_unproven_limits: bool,
 }
 default_config :: proc(v: Vendor) -> Session_Config
 Image_Input :: struct { mime_type, data_base64, local_path: string }
@@ -65,7 +66,7 @@ Usage :: struct {
     reasoning_output_tokens, context_used, context_window: u64,
     cost_usd: f64,
 }
-Turn_Result :: struct { result_text, vendor_session_id, stop_reason: string, usage: Usage, allow_empty_text: bool, tools: Tool_Counts }
+Turn_Result :: struct { result_text, vendor_session_id, stop_reason: string, usage: Usage, allow_empty_text: bool, tools: Tool_Counts, unproven: Limits }
 Error_Kind :: enum u8 {
     None, UnsupportedProtocolVersion, EnvNotProvided, EnvConflict, InvalidParams,
     UnsupportedCapability, InterruptUnsupported, Cancelled, CloseTimeout, Process,
@@ -237,3 +238,15 @@ context 846
 mod 852
 14 rows match IDs, defaults and flags. Files: [PosixPath('agent/design.md')]
 ```
+
+
+## Provider limits
+
+Each driver classifies its wire activity, then calls `agent.activity_rule`.
+Locked stops on a tool or unknown activity. Tool levels count known tools and
+unknown items with an ID. The driver applies its protocol's handling for
+unknown items without IDs. `limits_error` rejects contradictions as
+`LIMITS_REFUSED` and requires explicit host acceptance for unconfirmed limits.
+A successful turn carries the accepted limits in `Turn_Result.unproven`.
+`MODEL_REFUSED` identifies a contradictory model acknowledgement separately.
+These checks use values and add no package dependencies.

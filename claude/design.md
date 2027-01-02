@@ -299,11 +299,14 @@ pair and sends `--permission-mode plan`, `acceptEdits` or `bypassPermissions`;
 the two confined levels also send `--setting-sources ""`. `request.odin`
 `fixed_args` is the only source of the fixed part.
 
-At a tool level the `system`/`init` record must report the requested
-`permissionMode`, else `.Protocol` code 17 (`P_ACCESS_MODE`); the same applies
-to a tool block or a successful result without a valid init. Complete
-`assistant` tool blocks start a tool, `user` tool results end it, subagent
-stream text is ignored, and `permission_denials` are counted without stopping
-the turn. A `control_request` still denies and stops, because stdin is closed.
-`plan` and `acceptEdits` are Claude permission rules, not an OS sandbox.
-The `permissionMode` init field has not been verified against a live CLI.
+At Locked the `system`/`init` record confirms `dontAsk`, an empty tool
+array and no MCP servers. Missing tool or mode fields require host acceptance.
+A contradictory mode or tool list fails with `LIMITS_REFUSED`. Known tools
+and unknown blocks, deltas or record types stop a Locked turn.
+
+At a tool level init must confirm the requested `permissionMode`. A missing
+mode yields `LIMITS_UNPROVEN`. Complete assistant tool blocks start a ledger
+entry, user tool results end it, and unknown blocks with IDs count as
+`.Other`. Subagent stream text is ignored and permission denials are counted.
+A control request stops the turn. Claude's `plan` and `acceptEdits` are
+provider permission rules. Init fields remain verified only with fixtures.

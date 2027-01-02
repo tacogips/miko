@@ -37,6 +37,7 @@ fed_init :: proc(f: ^Fed, access: agent.Access_Level, input: string) {
 	f.h.limits = Limits{1000, 100, 100, 4096, 65536}
 	f.h.access = access
 	r := new(Run, a)
+	f.h.accept_unproven = true
 	r.h = &f.h
 	r.scratch = a
 	r.sink = agent.Event_Sink{ctx = &f.seen, emit = seen_emit}
@@ -95,12 +96,12 @@ tool_level_requires_the_applied_mode :: proc(t: ^testing.T) {
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"A"}]}}` + "\n",
 		RESULT_OK,
 	}
-	for input in inputs {
+	for input, i in inputs {
 		f: Fed
 		fed_init(&f, .DangerFullAccess, input)
 		testing.expect(t, f.run.failed)
-		testing.expect_value(t, f.run.failure.kind, agent.Error_Kind.Protocol)
-		testing.expect_value(t, f.run.failure.code, i64(17))
+		testing.expect_value(t, f.run.failure.kind, agent.Error_Kind.UnsupportedCapability)
+		testing.expect_value(t, f.run.failure.code, agent.LIMITS_REFUSED if i == 1 else agent.LIMITS_UNPROVEN)
 		fed_destroy(&f)
 	}
 	f: Fed
@@ -151,7 +152,8 @@ tool_level_rejects_bad_tool_records :: proc(t: ^testing.T) {
 	}
 	f: Fed
 	fed_init(&f, .Locked, `{"type":"tool_progress"}` + "\n")
-	testing.expect_value(t, f.run.failure.code, i64(6))
+	testing.expect_value(t, f.run.failure.kind, agent.Error_Kind.UnsupportedCapability)
+	testing.expect_value(t, f.run.failure.code, i64(0))
 	fed_destroy(&f)
 }
 

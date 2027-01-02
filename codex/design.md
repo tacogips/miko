@@ -22,7 +22,12 @@ Reviewed against the local snapshots in `reference/` in Raven's output directory
 * Require `.Codex`, protocol 1.0, `.NoTools`, permissions `.None`, web search off. Reject arguments, provider_name, base_url, api_key_env, reuse and nonempty vendor_session_id as `.UnsupportedCapability` before spawn. Select the thread with `Options.conversation`. The zero value starts a fresh ephemeral thread. Create and Resume return the negotiated thread ID on success.
 * Require a supplied absolute executable and absolute private working_dir. No PATH lookup, default binary, inherited cwd, parent chdir or implicit environment. Caller controls the executable and supplies a fresh isolated workspace without project configuration, hooks or untrusted symlinks. Reject blank, relative, NUL-containing or traversal paths. Pass the same cwd to spawn and either thread request.
 * Treat env as a snapshot. Select only explicit HOME, CODEX_HOME, TMPDIR, LANG and LC_ALL. Allow extra_env to override these names only. Reject duplicate names within a layer, invalid names, NUL and invalid UTF-8. Require HOME and CODEX_HOME pointing to caller-provisioned isolated absolute directories under the workspace, likewise TMPDIR if provided. Missing required values give `.EnvNotProvided`, unsafe overrides `.EnvConflict`. Build a terminated envp even with minimal input. Never consult host login state, keychain, credential files or ambient variables. Never stage or remove caller files.
-* Launch the supplied program with subcommand `app-server` and only fixed driver-authored restrictions. Require a trusted build/profile disabling shell and command execution, patching, network tools, web search, MCP, apps, subagents and dynamic tools. Send read-only sandbox and never-ask policy, disable web search, register no tools or servers and reject contradictory negotiated settings. Read-only and never-ask alone still permit unattended reads. The supplied Rust calls an external preset builder whose implementation is absent. Do not invent an RPC capability or assume a generic binary enforces NoTools. Require explicit assurance of this restricted profile from the embedding caller through driver options, fail closed with `.UnsupportedCapability` before launch without it, and test the fixed configuration against the fixture. This trust assumption cannot sandbox an arbitrary executable.
+* Launch the supplied program with subcommand `app-server` and fixed
+  driver-authored restrictions. At Locked the host either vouches for a
+  restricted executable in `Options.trusted_profile` or accepts unproven
+  limits in `Session_Config.accept_unproven_limits`. Send read-only sandbox
+  and never-ask policy, disable the named tool features and reject
+  contradictory replies.
 
 ## Reviewed transition invariants
 
@@ -31,14 +36,14 @@ Keep a pure transition function shared by the production pump and replay. Its in
 1. **Exclusive ownership.** Open validates, spawns and negotiates. Until success it owns rollback on every exit. After transfer the core closes exactly once, including cancellation between open and prompt. Reject concurrent, repeated or post-close prompts. Only attempt 1 can send input. Every acquired descriptor has one closer. Every spawned leader has one owner until reaped.
 2. **Request correlation.** Use distinct integer IDs 1, 2, 3 and 4 for initialize, the thread request, turn/start and optional turn/interrupt. At most one client request awaits a reply. Arm it only after its complete line is written. Accept a reply exactly when it has no method, exactly one of result or error, and the same typed ID as the pending request in the proper phase. Consume once. A well-formed stale, duplicate, future or string lookalike ID cannot change state or supply a later reply. Never coerce through floats. Server requests occupy an independent direction even when IDs collide.
 3. **Turn correlation.** Bind thread only from reply 2 and turn only from reply 3. Require nonblank string identities, exact decoded byte equality and agreement of all supplied aliases. Match params.threadId and params.turnId (or params.turn.id) together. Missing scope never matches. Drop foreign or unscoped notices before touching text, reasoning IDs, usage, denials or verdict. Conflicting aliases are malformed. No wildcard matches.
-4. **Early delivery.** Discard turn notices before a fully written turn/start. While waiting for reply 3, retain at most 256 candidate notices for the bound thread with explicit turn identity, including completion, within the byte budget. Answer server requests immediately, queuing only eligible display records. On binding, filter by the pair and process in arrival order before newer input. Overflow fails closed. A failed start discards the queue. No early observation may bind identity.
+4. **Early delivery.** Discard turn notices before a fully written turn/start. While waiting for reply 3, retain at most 256 candidate notices for the bound thread with explicit turn identity, including completion, within the byte budget. After the first prompt byte, tool requests stop a Locked turn. At a tool level, answer requests immediately and queue only eligible display records. On binding, filter by the pair and process in arrival order before newer input. Overflow fails closed. A failed start discards the queue. No early observation may bind identity.
 5. **Terminal evidence.** Only a matching `turn/completed` with `turn.status == "completed"`, no error and a live token permits success. A turn/start result, even with terminal-looking fields, turn/started, snapshot, interrupt reply, EOF, clean exit and silence never suffice. Matching failed or interrupted status seals failure or cancellation. Missing, conflicting or unknown status fails protocol. First terminal decision seals emission and clears pending work. No late frame changes the decision. Core still checks cancellation and nonblank output before committing.
 6. **Delivery uncertainty.** Latch sent on the first positive write of turn/start, including a partial write. For a driver failure, unknown_outcome equals sent and no validated matching terminal status or definitive Ephemeral start rejection. Acknowledgement leaves uncertainty intact. Never clear it for timeout, interrupt acknowledgement, shutdown or successful reap. Set retryable false on every path, including pre-write faults. Never reconnect or resend a request. Partial writes advance by the accepted byte count only.
 7. **Cancellation.** Poll before launch, around bounded work and callbacks, on every pump iteration and before success. False emit seals the stream immediately. Once stopped, no more driver events or success. If bound and writable, issue at most one interrupt carrying both IDs. During settlement consume the matching reply and terminal in either order without delivering events. A terminal can establish outcome even if the reply is lost. Cancellation remains primary. Without identity, or with a broken or partially written frame that cannot be finished safely, proceed straight to teardown.
 
 ## Wire contract
 
-Use LF-delimited UTF-8 JSON objects on stdin/stdout, accepting CRLF. Emit Codex envelopes without a required jsonrpc member, accepting only "2.0" if present. A method with ID is a server request, a method without ID a notification. Reject mixed shapes, null request IDs, batches, duplicate keys, invalid Unicode, trailing JSON and invalid numeric forms. Ignore blank lines and bounded plain startup banners only before initialization. Fail malformed RPC objects. Ignore unknown notifications. All ignored traffic consumes budget and time.
+Use LF-delimited UTF-8 JSON objects on stdin/stdout, accepting CRLF. Emit Codex envelopes without a required jsonrpc member, accepting only "2.0" if present. A method with ID is a server request, a method without ID a notification. Reject mixed shapes, null request IDs, batches, duplicate keys, invalid Unicode, trailing JSON and invalid numeric forms. Ignore blank lines and bounded plain startup banners only before initialization. Fail malformed RPC objects. Unknown scoped item notices stop a Locked turn. All ignored traffic consumes budget and time.
 
 | Phase | Outgoing and required evidence |
 |---|---|
@@ -48,8 +53,8 @@ Use LF-delimited UTF-8 JSON objects on stdin/stdout, accepting CRLF. Emit Codex 
 | Active | Route events until terminal evidence, cancellation, failure or deadline. Successful return has stop_reason "end_turn", the kept thread ID (empty for Ephemeral) and turn usage when available. Let core use the emitted answer as fallback by leaving result_text empty. |
 | Settling | `turn/interrupt` with threadId and turnId if eligible. Neither settlement nor close starts a second turn. |
 
-A correlated thread refusal or contradictory kept-thread reply sets
-`conversation_refused` before any prompt. Loss during setup leaves the prompt
+A correlated thread error reply sets `conversation_refused` before any prompt.
+Local limit failures instead carry the public limit or model code. Loss during setup leaves the prompt
 outcome known. A rejected `turn/start` in a kept conversation is uncertain.
 
 `codex.end_conversation` uses a separate child with the same admission,
@@ -136,12 +141,16 @@ The mutation invocations inside `mise run verify:codex` must fail with their exp
 
 ## Access levels
 
-`.Locked` requires `Options.trusted_profile`; a tool level requires it to be
-false, since it asserts an executable that cannot run tools. At a tool level
-`thread/start` sends the level as `sandbox` with `approvalPolicy` `never`,
-keeps web search, MCP, apps and subagents off, and the reply must echo exactly
-that sandbox (`externalSandbox` or a missing value fails open before any prompt
-byte). Tool items are accounted in the agent ledger and mapped to `.Display`,
-so `machine.odin`, `driver.qnt`, `Codex.lean` and the replay are unchanged; the
-"fail closed on tool activity" row applies to `.Locked` only. Approval requests
-are still answered with a denial, and counted at a tool level.
+Locked sends the read-only sandbox, never-ask policy and disabled tool
+features, including `features.view_image=false`. Its harmless item types
+are user and agent messages, reasoning, plans and context compaction.
+Other scoped items and tool requests stop the turn. Tool levels keep the
+ledger and count unknown items with IDs as `.Other`.
+
+Create and Resume check the negotiated sandbox, approval policy, cwd and
+model. `Options.require_limits` applies those checks on ephemeral starts
+and requires the ephemeral flag. Every start checks a reported network
+setting below DangerFullAccess. Older peers that omit eligible limits on
+a non-strict start can be accepted by the host. Ordinary Locked programs
+return `.Tools` in `Turn_Result.unproven` because the protocol cannot attest
+that tools were disabled.

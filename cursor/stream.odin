@@ -11,7 +11,6 @@ import "../agent"
 import "../process"
 import "../wire"
 
-WARNING_TOOL :: "cursor CLI reported tool activity"
 DENIED_TEXT :: "cursor tool request rejected"
 
 Stream :: struct {
@@ -32,6 +31,7 @@ Stream :: struct {
 	usage:       agent.Usage,
 	resume:      string, // the caller's ID, never modified
 	access:      agent.Access_Level,
+	working_dir: string, // lifetime: borrowed from the open session
 	tools:       agent.Tool_Ledger, // empty at .Locked
 	// Zero selects the locked constants.
 	line_limit:   u64,
@@ -144,6 +144,21 @@ tool_status_error :: proc(status: agent.Tool_Status) -> agent.Agent_Error {
 	return {}
 }
 
+init_limits :: proc(s: ^Stream, rec: Record) -> agent.Agent_Error {
+	if s.access == .DangerFullAccess do return {}
+	refused: agent.Limits
+	if rec.has_cwd {
+		reported_buffer, expected_buffer: [process.PATH_MAX_BYTES]u8
+		reported, reported_ok := process.real_path(rec.cwd, &reported_buffer)
+		expected, expected_ok := process.real_path(s.working_dir, &expected_buffer)
+		if !reported_ok || !expected_ok || reported != expected do refused += {.Folder}
+	}
+	if rec.has_permission && rec.permission != "default" && rec.permission != "ask" && rec.permission != "plan" {
+		refused += {.Approval}
+	}
+	return agent.limits_error(refused, {}, false)
+}
+
 // Validates one whole record, then applies it. The first error is returned and
 // the caller fails the machine.
 stream_record :: proc(s: ^Stream, line: string) -> agent.Agent_Error {
@@ -155,6 +170,10 @@ stream_record :: proc(s: ^Stream, line: string) -> agent.Agent_Error {
 	case .Invalid:
 		return proto("invalid cursor record")
 	case .None:
+	}
+	if e := init_limits(s, rec); e.kind != .None do return e
+	if agent.activity_rule(s.access, rec.activity, rec.tool_id != "") == .Stop {
+		return {kind = .UnsupportedCapability, message = "cursor tool activity is not available"}
 	}
 	if rec.session != "" {
 		class: u8 = 1
@@ -171,6 +190,17 @@ stream_record :: proc(s: ^Stream, line: string) -> agent.Agent_Error {
 			return proto("conflicting or late cursor session ID")
 		}
 	}
+	if rec.activity == .Unknown && len(rec.blocks) != 0 {
+		if !machine_progress(&s.m) do return proto("cursor output after the terminal result")
+		for block in rec.blocks {
+			typ, _, _ := wire.json_string(block, "type")
+			if typ == "text" || typ == "thinking" do continue
+			id, _, _ := wire.json_string(block, "id")
+			if agent.activity_rule(s.access, .Unknown, id != "") == .Count {
+				if e := stream_tool(s, {tool_valid = true, tool_id = id, tool_kind = .Other}); e.kind != .None do return e
+			}
+		}
+	}
 	switch rec.kind {
 	case .Invalid:
 		return proto("invalid cursor record")
@@ -183,31 +213,14 @@ stream_record :: proc(s: ^Stream, line: string) -> agent.Agent_Error {
 		if !machine_progress(&s.m) {
 			return proto("cursor output after the terminal result")
 		}
-	case .Delta, .Snapshot, .Tool:
-		if !machine_progress(&s.m) {
-			return proto("cursor output after the terminal result")
-		}
-		if rec.kind == .Tool && s.access != .Locked {
-			if e := stream_tool(s, rec); e.kind != .None {
-				return e
-			}
-			break
-		}
-		event: agent.Event
-		switch rec.kind {
-		case .Delta:
-			event = {kind = .TextDelta, text = rec.text}
-		case .Snapshot:
-			event = {kind = .ResponseSnapshot, text = rec.text}
-		case .Tool, .Invalid, .Failure, .Inert, .Result:
-			event = {kind = .Warning, text = WARNING_TOOL}
-		}
-		if rec.kind == .Delta && rec.text == "" {
-			break
-		}
-		if e := emit(s, event); e.kind != .None {
-			return e
-		}
+	case .Tool:
+		if !machine_progress(&s.m) do return proto("cursor output after the terminal result")
+		return stream_tool(s, rec)
+	case .Delta, .Snapshot:
+		if !machine_progress(&s.m) do return proto("cursor output after the terminal result")
+		if rec.kind == .Delta && rec.text == "" do break
+		kind := agent.Event_Kind.TextDelta if rec.kind == .Delta else .ResponseSnapshot
+		if e := emit(s, {kind = kind, text = rec.text}); e.kind != .None do return e
 	case .Result:
 		if !machine_result(&s.m, rec.is_blank, rec.usage.present != {}) {
 			return proto("unexpected cursor terminal result")

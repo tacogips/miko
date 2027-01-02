@@ -139,6 +139,7 @@ run_attempt :: proc(h: ^Handle, req: []u8, argv: [^]cstring, model: string, atte
 	err = agent.tool_ledger_error(&r.tools, err)
 	if err.kind == .None {
 		result.tools = r.tools.counts
+		result.unproven = r.unproven
 		if h.conversation != .Ephemeral {h.observed_id = r.session_id}
 	} else {
 		// A failed turn returns nothing, so the retained answer text is wiped.

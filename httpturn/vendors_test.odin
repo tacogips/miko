@@ -82,7 +82,8 @@ anthropic_requires_message_delta_and_allows_one_message_stop :: proc(t: ^testing
 	expect_fail(t, .Anthropic, "unknown stop", {A_TEXT1, "data: " + `{"type":"message_delta","delta":{"stop_reason":"weird"}}` + "\n\n"})
 	expect_fail(t, .Anthropic, "provider error", {A_TEXT1, "event: error\ndata: " + `{"type":"error","error":{"message":"SECRET"}}` + "\n\n"}, .Transport)
 	expect_fail(t, .Anthropic, "text of wrong type", {"data: " + `{"type":"content_block_delta","delta":{"type":"text_delta","text":5}}` + "\n\n"})
-	for pair in ([?][2]string{{"max_tokens", "max_tokens"}, {"stop_sequence", "end_turn"}, {"tool_use", STOP_TOOL_USE}, {"refusal", "refusal"}}) {
+	expect_fail(t, .Anthropic, "tool stop", {A_TEXT1, "data: " + `{"type":"message_delta","delta":{"stop_reason":"tool_use"}}` + "\n\n"}, .UnsupportedCapability)
+	for pair in ([?][2]string{{"max_tokens", "max_tokens"}, {"stop_sequence", "end_turn"}, {"refusal", "refusal"}}) {
 		frame := strings.concatenate({"data: ", `{"type":"message_delta","delta":{"stop_reason":"`, pair[0], `"}}`, "\n\n"}, context.temp_allocator)
 		expect_stop(t, .Anthropic, pair[0], {A_TEXT1, frame}, pair[1])
 	}
@@ -168,9 +169,33 @@ openrouter_permits_a_final_usage_frame_and_optional_done :: proc(t: ^testing.T) 
 	expect_fail(t, .OpenRouter, "error envelope", {R_A, "data: " + `{"error":{"message":"SECRET"}}` + "\n\n"}, .Transport)
 	expect_fail(t, .OpenRouter, "negative cost", {R_B, "data: " + `{"choices":[],"usage":{"cost":-1}}` + "\n\n"})
 	expect_fail(t, .OpenRouter, "usage after done", {R_B, "data: [DONE]\n\n", R_USAGE})
-	for pair in ([?][2]string{{"length", "max_tokens"}, {"tool_calls", STOP_TOOL_USE}, {"content_filter", "refusal"}}) {
+	expect_fail(t, .OpenRouter, "tool stop", {"data: " + `{"choices":[{"finish_reason":"tool_calls"}]}` + "\n\n"}, .UnsupportedCapability)
+	for pair in ([?][2]string{{"length", "max_tokens"}, {"content_filter", "refusal"}}) {
 		frame := strings.concatenate({"data: ", `{"choices":[{"delta":{"content":"x"},"finish_reason":"`, pair[0], `"}]}`, "\n\n"}, context.temp_allocator)
 		expect_stop(t, .OpenRouter, pair[0], {frame}, pair[1])
+	}
+}
+
+@(test)
+openrouter_distinguishes_empty_fields_and_citations_from_tools :: proc(t: ^testing.T) {
+	for delta in ([?]string{
+		`{"content":"ok","function_call":null,"tool_calls":null,"audio":null,"annotations":[]}`,
+		`{"content":"ok","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.test","title":"Reference"}}]}`,
+		`{"content":"ok","future_field":[]}`,
+	}) {
+		e: Env
+		frame := strings.concatenate({"data: ", `{"choices":[{"delta":`, delta, `,"finish_reason":"stop"}]}`, "\n\n"}, context.temp_allocator)
+		out := run_vendor(&e, .OpenRouter, {frame})
+		testing.expectf(t, out.err.kind == .None && out.result.result_text == "ok", "%s: %v (%s)", delta, out.err.kind, out.err.message)
+		finish(&out, &e)
+	}
+	for delta in ([?]string{
+		`{"function_call":{"name":"read"}}`,
+		`{"future_field":{"x":1}}`,
+		`{"tool_calls":[{"id":"call-1"}]}`,
+	}) {
+		frame := strings.concatenate({"data: ", `{"choices":[{"delta":`, delta, `}]}`, "\n\n"}, context.temp_allocator)
+		expect_fail(t, .OpenRouter, delta, {frame}, .UnsupportedCapability)
 	}
 }
 
